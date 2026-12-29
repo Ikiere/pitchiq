@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PitchIQ — Football Match Predictor &amp; Value Analytics</title>
+  <meta name="description" content="Statistical football prediction dashboard powered by time-weighted Dixon-Coles Poisson & Elo ratings across 12 European leagues. Analyze 1X2, Over/Under, BTTS, Double Chance, and SportyBet odds value." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%230b110f'/%3E%3Crect x='3' y='5' width='22' height='18' rx='2.5' fill='none' stroke='%2322c55e' stroke-width='2'/%3E%3Cline x1='14' y1='5' x2='14' y2='23' stroke='%2322c55e' stroke-width='1.5'/%3E%3Ccircle cx='14' cy='14' r='3.5' fill='none' stroke='%2322c55e' stroke-width='1.5'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
+            <rect x="2" y="4" width="24" height="20" rx="3" stroke="currentColor" stroke-width="2" />
+            <line x1="14" y1="4" x2="14" y2="24" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="14" cy="14" r="4" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="14" cy="14" r="1.4" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">PitchIQ</h1>
+          <p class="brand-sub" id="brand-sub">Dixon-Coles &amp; Elo Football Analytics</p>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Main navigation">
+        <button class="nav-tab active" data-tab="upcoming" id="tab-upcoming">Upcoming</button>
+        <button class="nav-tab" data-tab="picks" id="tab-picks">Top Picks</button>
+        <button class="nav-tab" data-tab="predictor" id="tab-predictor">Predictor</button>
+        <button class="nav-tab" data-tab="tables" id="tab-tables">Standings</button>
+        <button class="nav-tab" data-tab="backtest" id="tab-backtest">Backtest</button>
+        <button class="nav-tab" data-tab="history" id="tab-history">Saved Slips</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="btn-ghost" id="btn-refresh" title="Download latest fixtures and retrain model">
+          <span class="refresh-icon" aria-hidden="true">↻</span>
+          <span>Refresh Data</span>
+        </button>
+        <button class="btn-slip" id="btn-open-slip">
+          <span>Slip</span>
+          <span class="slip-badge mono" id="slip-count">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Summary Strip -->
+    <section class="stats-strip" aria-label="Model overview metrics">
+      <div class="stat-pill">
+        <span class="stat-label">Upcoming Fixtures</span>
+        <span class="stat-value mono" id="kpi-upcoming">—</span>
+      </div>
+      <div class="stat-pill">
+        <span class="stat-label">Matches Trained</span>
+        <span class="stat-value mono" id="kpi-trained">—</span>
+        <span class="stat-sub mono" id="kpi-trained-sub"></span>
+      </div>
+      <div class="stat-pill">
+        <span class="stat-label">12-League Value Flags</span>
+        <span class="stat-value mono text-emerald" id="kpi-value">—</span>
+      </div>
+      <div class="stat-pill">
+        <span class="stat-label">Double Chance Acc.</span>
+        <span class="stat-value mono" id="kpi-dc">—</span>
+      </div>
+      <div class="stat-pill">
+        <span class="stat-label">O/U 2.5 Acc.</span>
+        <span class="stat-value mono" id="kpi-o25">—</span>
+      </div>
+      <div class="stat-pill">
+        <span class="stat-label">BTTS Acc.</span>
+        <span class="stat-value mono" id="kpi-btts">—</span>
+      </div>
+    </section>
+
+    <!-- Main Content Views -->
+    <main class="main-content">
+      <!-- TAB 1: UPCOMING MATCHES -->
+      <section class="view active" id="view-upcoming">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <select id="filter-league" class="control-select" aria-label="Filter by league">
+              <option value="ALL">All Leagues</option>
+            </select>
+            <div class="segmented" id="market-toggle" role="tablist" aria-label="Market view">
+              <button class="seg-btn active" data-market="1x2">1X2</button>
+              <button class="seg-btn" data-market="dc">Double Chance</button>
+              <button class="seg-btn" data-market="ou">Over / Under</button>
+              <button class="seg-btn" data-market="btts">BTTS</button>
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <label class="toggle-chip">
+              <input type="checkbox" id="filter-value-only" />
+              <span>Value Only</span>
+            </label>
+            <input type="search" id="search-team" class="control-input" placeholder="Search team or league..." />
+          </div>
+        </div>
+
+        <div id="upcoming-grid" class="match-grid"></div>
+      </section>
+
+      <!-- TAB 2: TOP PICKS -->
+      <section class="view" id="view-picks">
+        <div class="section-head">
+          <div>
+            <h2>SportyBet Plays &amp; Value Finder</h2>
+            <p class="muted">Calibrated against 20+ years of Elo &amp; opponent-adjusted Dixon-Coles plus sharp Betfair Exchange (BFE) odds. Enter SportyBet odds in any row to test live EV.</p>
+          </div>
+          <div class="segmented" id="picks-mode">
+            <button class="seg-btn active" data-mode="safe_legs">SportyBet Safe Legs</button>
+            <button class="seg-btn" data-mode="value">Value Singles (+EV)</button>
+            <button class="seg-btn" data-mode="high_prob">All High Prob</button>
+          </div>
+        </div>
+        <div class="disclaimer-bar">
+          <strong>SportyBet check:</strong> Live SportyBet odds aren't auto-scraped — compare against the <strong>BFE Sharp Fair</strong> column and type SportyBet's decimal odds into any row (or <strong>+ Slip</strong>) to verify +EV before placing a bet.
+        </div>
+
+        <div id="sportybet-tickets" class="tickets-grid"></div>
+
+        <div class="table-card">
+          <div class="table-scroll">
+            <table class="data-table" id="picks-table">
+              <thead>
+                <tr>
+                  <th>Date / League</th>
+                  <th>Fixture</th>
+                  <th>Market &amp; Pick</th>
+                  <th class="num">xG</th>
+                  <th class="num">Model % / Fair</th>
+                  <th class="num">Sharp Fair</th>
+                  <th class="num">SportyBet Odds</th>
+                  <th class="num">EV % / Verdict</th>
+                  <th class="num">Action</th>
+                </tr>
+              </thead>
+              <tbody id="picks-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CUSTOM MATCH PREDICTOR -->
+      <section class="view" id="view-predictor">
+        <div class="section-head">
+          <div>
+            <h2>Custom Head-to-Head Predictor</h2>
+            <p class="muted">Pick any league (including La Liga, Serie A, Bundesliga, Ligue 1 &amp; Eredivisie) and any two teams for a full-market breakdown.</p>
+          </div>
+        </div>
+
+        <div class="predictor-bar">
+          <div class="field">
+            <label for="pred-league">League</label>
+            <select id="pred-league" class="control-select"></select>
+          </div>
+          <div class="field">
+            <label for="pred-home">Home Team</label>
+            <select id="pred-home" class="control-select"></select>
+          </div>
+          <div class="field">
+            <label for="pred-away">Away Team</label>
+            <select id="pred-away" class="control-select"></select>
+          </div>
+          <button class="btn-primary" id="btn-run-predict">Analyze Match</button>
+        </div>
+
+        <div id="predictor-result"></div>
+      </section>
+
+      <!-- TAB 4: STANDINGS & ELO -->
+      <section class="view" id="view-tables">
+        <div class="section-head">
+          <div>
+            <h2>2026/27 Standings &amp; Power Ratings</h2>
+            <p class="muted">Current season table enriched with dynamic Elo rating, attack/defense strength multipliers, Over 2.5%, and BTTS%.</p>
+          </div>
+          <select id="table-league" class="control-select" aria-label="Select league table"></select>
+        </div>
+        <div class="table-card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Team</th>
+                <th class="num">P</th>
+                <th class="num">W</th>
+                <th class="num">D</th>
+                <th class="num">L</th>
+                <th class="num">GF:GA</th>
+                <th class="num">GD</th>
+                <th class="num">Pts</th>
+                <th class="num">Elo</th>
+                <th class="num">Att</th>
+                <th class="num">Def</th>
+                <th class="num">O2.5%</th>
+                <th class="num">BTTS%</th>
+                <th>Form</th>
+              </tr>
+            </thead>
+            <tbody id="standings-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 5: BACKTEST & ACCURACY -->
+      <section class="view" id="view-backtest">
+        <div class="section-head">
+          <div>
+            <h2>Walk-Forward Out-of-Sample Backtest</h2>
+            <p class="muted" id="bt-subtitle">Strict chronological testing — the model only sees matches played before each test date.</p>
+          </div>
+        </div>
+
+        <div class="bt-kpi-grid" id="bt-kpi-grid"></div>
+
+        <div class="bt-two-col">
+          <div class="panel-card">
+            <h3>Probability Calibration (1X2)</h3>
+            <p class="muted small">If well-calibrated, actual win frequency matches the predicted probability bucket.</p>
+            <div id="calibration-chart" class="calibration-chart"></div>
+          </div>
+          <div class="panel-card">
+            <h3>Naive Market Value Test (Flat 1u)</h3>
+            <p class="muted small">Honest P&amp;L curve when blindly betting every 5%+ EV signal vs closing market-average odds. Shows why bookmaker margins are hard to beat with goals alone.</p>
+            <div id="equity-chart" class="equity-chart"></div>
+          </div>
+        </div>
+
+        <div class="panel-card" style="margin-top: 16px;">
+          <h3>Performance by League</h3>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>League</th>
+                  <th class="num">Matches</th>
+                  <th class="num">1X2 Acc.</th>
+                  <th class="num">O/U 2.5</th>
+                  <th class="num">BTTS</th>
+                  <th class="num">Double Chance</th>
+                  <th class="num">Naive VB Bets</th>
+                  <th class="num">Naive VB ROI</th>
+                </tr>
+              </thead>
+              <tbody id="bt-league-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card" style="margin-top: 16px;">
+          <h3>Year-by-Year Out-of-Sample Consistency</h3>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Year</th>
+                  <th class="num">Matches</th>
+                  <th class="num">1X2 Acc.</th>
+                  <th class="num">Double Chance</th>
+                  <th class="num">O/U 2.5</th>
+                  <th class="num">Naive VB Bets</th>
+                  <th class="num">Naive VB ROI</th>
+                </tr>
+              </thead>
+              <tbody id="bt-year-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: SAVED SLIPS -->
+      <section class="view" id="view-history">
+        <div class="section-head">
+          <div>
+            <h2>Saved Slips &amp; Paper Tracker</h2>
+            <p class="muted">Track your simulated tickets, mark them Won/Lost/Void, and measure real performance over time.</p>
+          </div>
+        </div>
+        <div id="slips-summary" class="bt-kpi-grid"></div>
+        <div id="saved-slips-list" class="slips-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Match Detail Modal / Drawer -->
+  <div class="modal-backdrop" id="match-modal" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div>
+          <span class="league-tag" id="modal-league"></span>
+          <h2 id="modal-title">Match Detail</h2>
+          <p class="muted small" id="modal-meta"></p>
+        </div>
+        <button class="btn-icon" id="btn-close-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Slide-out Slip Drawer -->
+  <aside class="slip-drawer" id="slip-drawer" hidden>
+    <div class="slip-head">
+      <div>
+        <h3>Simulated Bet Slip</h3>
+        <p class="muted small">Compare combined SportyBet odds vs model probability</p>
+      </div>
+      <button class="btn-icon" id="btn-close-slip" aria-label="Close slip">✕</button>
+    </div>
+    <div class="slip-items" id="slip-items"></div>
+    <div class="slip-footer">
+      <div class="slip-row">
+        <span>Stake</span>
+        <div class="stake-input-wrap">
+          <select id="slip-currency" class="currency-select" aria-label="Currency">
+            <option value="₦">₦</option>
+            <option value="$">$</option>
+            <option value="u">u</option>
+          </select>
+          <input type="number" id="slip-stake" min="1" step="100" value="1000" class="control-input mono" />
+        </div>
+      </div>
+      <div class="slip-summary-grid">
+        <div><span class="muted small">Combined Odds</span><strong class="mono" id="slip-comb-odds">1.00</strong></div>
+        <div><span class="muted small">Model Prob.</span><strong class="mono" id="slip-comb-prob">0.0%</strong></div>
+        <div><span class="muted small">Potential Return</span><strong class="mono text-emerald" id="slip-return">₦0</strong></div>
+        <div><span class="muted small">Combined EV</span><strong class="mono" id="slip-ev">0.0%</strong></div>
+      </div>
+      <div class="slip-actions">
+        <button class="btn-ghost" id="btn-clear-slip">Clear</button>
+        <button class="btn-primary" id="btn-save-slip">Save to Tracker</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="static/app.js"></script>
+</body>
+</html>
