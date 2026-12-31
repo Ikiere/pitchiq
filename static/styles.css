@@ -47,6 +47,8 @@ html, body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .tabular {
@@ -61,8 +63,14 @@ html, body {
 
 .app-shell {
   max-width: 1280px;
+  width: 100%;
   margin: 0 auto;
   padding: 0 20px 64px;
+  overflow-x: clip;
+}
+.main-content, .view, .subview {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Header */
@@ -84,13 +92,15 @@ html, body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+  min-width: 0;
 }
 
 .brand-mark {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: 13px;
   background: var(--emerald-dim);
   color: var(--emerald);
   display: grid;
@@ -99,7 +109,7 @@ html, body {
 }
 
 .brand-title {
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -378,7 +388,7 @@ html, body {
 /* Match Cards Grid */
 .match-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 14px;
 }
 
@@ -390,6 +400,8 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 13px;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.15s, background 0.15s;
 }
 .match-card:hover {
@@ -449,7 +461,12 @@ html, body {
   line-height: 1.25;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
+}
+.team-label span {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .team-label.away {
   justify-content: flex-end;
@@ -460,13 +477,16 @@ html, body {
 .team-inline {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .team-logo {
   flex-shrink: 0;
   object-fit: contain;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 
 .team-fallback {
@@ -476,7 +496,7 @@ html, body {
   border-radius: 999px;
   background: var(--surface-3);
   color: var(--text);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -612,7 +632,7 @@ html, body {
 
 .recent-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
   gap: 10px;
 }
 
@@ -624,6 +644,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 .result-top {
   display: flex;
@@ -650,7 +671,7 @@ html, body {
 /* Ready-Made Tickets & Picks Table */
 .tickets-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 14px;
   margin-bottom: 18px;
 }
@@ -662,6 +683,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 .ticket-card-head {
   display: flex;
@@ -695,6 +717,9 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .table-card { padding: 10px 12px; overflow: hidden; }
 .table-scroll { overflow-x: auto; }
@@ -776,7 +801,7 @@ html, body {
 /* KPI & Stats Grids */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -785,6 +810,7 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 15px 16px;
+  min-width: 0;
 }
 .kpi-label { font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .kpi-val { font-size: 24px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -857,6 +883,8 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px;
+  min-width: 0;
+  overflow-x: auto;
 }
 .detail-box h4 {
   font-size: 13px;
@@ -1003,7 +1031,7 @@ html, body {
 
 .slips-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: 12px;
 }
 .saved-slip-card {
@@ -1374,7 +1402,11 @@ body.gate-locked .app-shell {
     padding: 10px 0;
     gap: 10px;
   }
-  .brand-title { font-size: 19px; }
+  .brand-mark {
+    width: 48px;
+    height: 48px;
+  }
+  .brand-title { font-size: 21px; }
   .brand-sub { font-size: 11.5px; }
 
   .welcome-strip {
@@ -1384,12 +1416,35 @@ body.gate-locked .app-shell {
   }
   .welcome-copy { font-size: 13px; }
 
-  .toolbar { gap: 10px; }
+  .toolbar { gap: 10px; max-width: 100%; min-width: 0; }
+  .toolbar > * { min-width: 0; max-width: 100%; }
+  .segmented.scroll-x {
+    width: 100%;
+    max-width: 100%;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 4px;
+  }
+  .segmented.scroll-x .seg-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+    flex: 1 1 auto;
+    text-align: center;
+  }
   .toolbar-right { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .toolbar-right .control-select, .toolbar-right .control-input { min-width: 0; width: 100%; }
 
   .predictor-bar { grid-template-columns: 1fr; }
   .match-grid { grid-template-columns: 1fr; gap: 12px; }
+  .matchup-row { gap: 8px; }
+  .matchup-row .team-label,
+  .matchup-row .team-label.away {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    gap: 6px;
+    font-size: 15px;
+  }
   .card-market-pills { grid-template-columns: repeat(2, 1fr); }
 
   .hide-xs { display: none; }

@@ -111,6 +111,32 @@ function gradePick(code, hg, ag) {
 }
 
 /* ---------- Init & Bootstrap ---------- */
+const AGE_GATE_STORAGE_KEY = "pitchiq_age_gate_date";
+
+function isAgeGateConfirmedToday() {
+  try {
+    return localStorage.getItem(AGE_GATE_STORAGE_KEY) === localIsoDate(0);
+  } catch (_) {
+    return false;
+  }
+}
+
+function saveAgeGateConfirmedToday() {
+  try {
+    localStorage.setItem(AGE_GATE_STORAGE_KEY, localIsoDate(0));
+  } catch (_) {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
+
+function clearAgeGateConfirmed() {
+  try {
+    localStorage.removeItem(AGE_GATE_STORAGE_KEY);
+  } catch (_) {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
+
 function initAgeGate() {
   const gate = $("#age-gate");
   const shell = $("#app-shell");
@@ -136,6 +162,12 @@ function initAgeGate() {
     }
   };
 
+  const unlockGate = () => {
+    document.body.classList.remove("gate-locked");
+    if (shell) shell.removeAttribute("aria-hidden");
+    gate.hidden = true;
+  };
+
   const openGate = () => {
     check.checked = false;
     check.disabled = false;
@@ -150,13 +182,13 @@ function initAgeGate() {
 
   btnConfirm.addEventListener("click", () => {
     if (!check.checked) return;
-    document.body.classList.remove("gate-locked");
-    if (shell) shell.removeAttribute("aria-hidden");
-    gate.hidden = true;
+    saveAgeGateConfirmedToday();
+    unlockGate();
   });
 
   if (btnLeave) {
     btnLeave.addEventListener("click", () => {
+      clearAgeGateConfirmed();
       const card = gate.querySelector(".gate-card");
       if (card) {
         card.innerHTML = `
@@ -177,7 +209,11 @@ function initAgeGate() {
     btnReopen.addEventListener("click", openGate);
   }
 
-  openGate();
+  if (isAgeGateConfirmedToday()) {
+    unlockGate();
+  } else {
+    openGate();
+  }
 }
 
 async function loadBootstrapPayload(cacheBust = false) {
@@ -616,12 +652,12 @@ function matchCardHTML(m) {
 
       <div class="matchup-row">
         <div class="team-label">
-          ${teamBadgeHTML(m.league, m.home, m.home_logo, 26)}
+          ${teamBadgeHTML(m.league, m.home, m.home_logo, 38)}
           <span>${esc(m.home)}</span>
         </div>
         ${centerBlock}
         <div class="team-label away">
-          ${teamBadgeHTML(m.league, m.away, m.away_logo, 26)}
+          ${teamBadgeHTML(m.league, m.away, m.away_logo, 38)}
           <span>${esc(m.away)}</span>
         </div>
       </div>
@@ -681,7 +717,7 @@ function resultCardHTML(r) {
         <span>${esc(formatMatchDate(r.date, ""))} · FT</span>
       </div>
       <div class="result-score-row">
-        <span class="team-inline">${teamBadgeHTML(r.league, r.home, null, 18)}<span>${esc(r.home)}</span> <span class="muted">vs</span> ${teamBadgeHTML(r.league, r.away, null, 18)}<span>${esc(r.away)}</span></span>
+        <span class="team-inline">${teamBadgeHTML(r.league, r.home, null, 26)}<span>${esc(r.home)}</span> <span class="muted">vs</span> ${teamBadgeHTML(r.league, r.away, null, 26)}<span>${esc(r.away)}</span></span>
         <span class="tabular">${r.home_score} - ${r.away_score}</span>
       </div>
       <div class="result-grade">
@@ -816,10 +852,10 @@ function renderPicks() {
         </td>
         <td>
           <div class="team-inline">
-            ${teamBadgeHTML(p.league, p.home, null, 18)}
+            ${teamBadgeHTML(p.league, p.home, null, 24)}
             <strong>${esc(p.home)}</strong>
             <span class="muted">vs</span>
-            ${teamBadgeHTML(p.league, p.away, null, 18)}
+            ${teamBadgeHTML(p.league, p.away, null, 24)}
             <span>${esc(p.away)}</span>
           </div>
         </td>
@@ -853,10 +889,10 @@ function renderPicks() {
             <span class="mkt-tag">${esc(p.market)}</span>
           </div>
           <div class="team-inline">
-            ${teamBadgeHTML(p.league, p.home, null, 20)}
+            ${teamBadgeHTML(p.league, p.home, null, 28)}
             <strong>${esc(p.home)}</strong>
             <span class="muted">vs</span>
-            ${teamBadgeHTML(p.league, p.away, null, 20)}
+            ${teamBadgeHTML(p.league, p.away, null, 28)}
             <strong>${esc(p.away)}</strong>
           </div>
           <div class="pick-mobile-pick">
@@ -1016,7 +1052,7 @@ function buildDetailHTML(p, containerId) {
 
   const html = `
     <div class="kpi-grid" style="margin-bottom:0;">
-      <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="team-inline" style="margin-top:6px;">${teamBadgeHTML(p.league, p.home, p.home_logo, 26)}<strong>${esc(p.home)}</strong> <span class="muted">vs</span> ${teamBadgeHTML(p.league, p.away, p.away_logo, 26)}<strong>${esc(p.away)}</strong></div></div>
+      <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="team-inline" style="margin-top:6px;">${teamBadgeHTML(p.league, p.home, p.home_logo, 34)}<strong>${esc(p.home)}</strong> <span class="muted">vs</span> ${teamBadgeHTML(p.league, p.away, p.away_logo, 34)}<strong>${esc(p.away)}</strong></div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Score</div><div class="kpi-val text-emerald">${mk.top_scores[0].score}</div><div class="kpi-sub">${(mk.top_scores[0].prob*100).toFixed(0)}% most likely result</div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Total Goals</div><div class="kpi-val">${mk.xg_total.toFixed(1)}</div><div class="kpi-sub">${esc(p.home)} ${mk.xg_home.toFixed(1)} – ${mk.xg_away.toFixed(1)} ${esc(p.away)}</div></div>
       <div class="kpi-box"><div class="kpi-label">Our Top Pick</div><div class="kpi-val" style="font-size:18px; color:var(--emerald);">${esc(plainPickLabel(p.best_pick.market, p.best_pick.label, p.home, p.away))}</div><div class="kpi-sub">${p.best_pick.prob_pct}% chance to win</div></div>
@@ -1698,7 +1734,7 @@ async function loadStandings(league) {
     tbody.innerHTML = data.rows.map((r) => `
       <tr>
         <td class="muted tabular">${r.pos}</td>
-        <td><div class="team-inline">${teamBadgeHTML(leagueCode, r.team, null, 20)}<strong>${esc(r.team)}</strong></div></td>
+        <td><div class="team-inline">${teamBadgeHTML(leagueCode, r.team, null, 24)}<strong>${esc(r.team)}</strong></div></td>
         <td class="num tabular">${r.p}</td>
         <td class="num tabular hide-xs">${r.w}</td>
         <td class="num tabular hide-xs">${r.d}</td>
