@@ -778,6 +778,32 @@ function teamBadgeHTML(league, teamName, explicitUrl = null, size = 24) {
   return `<img class="team-logo" src="${esc(url)}" alt="" loading="lazy" width="${size}" height="${size}" style="width:${size}px;height:${size}px;" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span class="team-fallback" style="display:none;width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
 }
 
+function teamStackHTML(league, teamName, explicitUrl = null, size = 48, extraClass = "") {
+  const cls = extraClass ? `team-stack ${extraClass}` : "team-stack";
+  return `<div class="${cls}">${teamBadgeHTML(league, teamName, explicitUrl, size)}<span class="team-stack-name">${esc(teamName)}</span></div>`;
+}
+
+function resolveItemTeams(it) {
+  const matched = it.fixture_id
+    ? (state.upcoming || []).find((m) => m.id === it.fixture_id)
+    : null;
+  const parts = String(it.match || "").split(" vs ");
+  const home = (matched && matched.home) || it.home || parts[0] || "";
+  const away = (matched && matched.away) || it.away || parts[1] || "";
+  let leagueCode = (matched && matched.league) || it.league_code || "";
+  if (!leagueCode && it.league && state.leagues) {
+    const found = state.leagues.find((l) => l.name === it.league || l.code === it.league);
+    if (found) leagueCode = found.code;
+  }
+  return {
+    leagueCode,
+    home,
+    away,
+    homeLogo: (matched && matched.home_logo) || it.home_logo || "",
+    awayLogo: (matched && matched.away_logo) || it.away_logo || "",
+  };
+}
+
 function matchCardHTML(m) {
   const mk = m.markets;
   const pH = mk["1x2"].H;
@@ -813,12 +839,12 @@ function matchCardHTML(m) {
 
       <div class="matchup-row">
         <div class="team-label">
-          ${teamBadgeHTML(m.league, m.home, m.home_logo, 38)}
+          ${teamBadgeHTML(m.league, m.home, m.home_logo, 52)}
           <span>${esc(m.home)}</span>
         </div>
         ${centerBlock}
         <div class="team-label away">
-          ${teamBadgeHTML(m.league, m.away, m.away_logo, 38)}
+          ${teamBadgeHTML(m.league, m.away, m.away_logo, 52)}
           <span>${esc(m.away)}</span>
         </div>
       </div>
@@ -877,9 +903,10 @@ function resultCardHTML(r) {
         <span>${esc(r.league_name)}</span>
         <span>${esc(formatMatchDate(r.date, ""))} · FT</span>
       </div>
-      <div class="result-score-row">
-        <span class="team-inline">${teamBadgeHTML(r.league, r.home, null, 26)}<span>${esc(r.home)}</span> <span class="muted">vs</span> ${teamBadgeHTML(r.league, r.away, null, 26)}<span>${esc(r.away)}</span></span>
-        <span class="tabular">${r.home_score} - ${r.away_score}</span>
+      <div class="result-matchup">
+        ${teamStackHTML(r.league, r.home, null, 42)}
+        <span class="center-score tabular">${r.home_score} - ${r.away_score}</span>
+        ${teamStackHTML(r.league, r.away, null, 42)}
       </div>
       <div class="result-grade">
         <span>Pick: <strong>${esc(friendlyPick)}</strong> (${r.pick_prob_pct}%)</span>
@@ -940,15 +967,23 @@ function renderSportyBetTickets() {
         <span class="conf-badge conf-high tabular">${t.combined_prob_pct}%</span>
       </div>
       <div class="ticket-legs">
-        ${t.items.map((it) => `
+        ${t.items.map((it) => {
+          const meta = resolveItemTeams(it);
+          const clubsRow = meta.home && meta.away
+            ? `<div class="ticket-leg-crests">${teamStackHTML(meta.leagueCode, meta.home, meta.homeLogo, 38, "compact")}<span class="center-vs">vs</span>${teamStackHTML(meta.leagueCode, meta.away, meta.awayLogo, 38, "compact")}</div>`
+            : `<span class="muted small">${esc(it.match)}</span>`;
+          return `
           <div class="ticket-leg-row">
             <div class="ticket-leg-info">
-              <span>${dayBadgeHTML(it)}<strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
+              ${clubsRow}
+              <div class="ticket-leg-pick-row">
+                <span>${dayBadgeHTML(it)}<strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong></span>
+                <span class="tabular text-emerald" style="flex-shrink:0;">${it.prob_pct}%</span>
+              </div>
               <span class="ticket-leg-meta">${esc(formatKickoffLabel(it))}${it.league ? ` · ${esc(it.league)}` : ""}</span>
             </div>
-            <span class="tabular text-emerald" style="flex-shrink:0;">${it.prob_pct}%</span>
-          </div>
-        `).join("")}
+          </div>`;
+        }).join("")}
       </div>
       <div class="ticket-foot">
         <span class="small muted">Good if SportyBet total odds &gt; <strong class="tabular text-emerald">${t.breakeven_odds}</strong></span>
@@ -1042,12 +1077,10 @@ function renderPicks() {
           <div class="muted small">${esc(p.league_name)}</div>
         </td>
         <td>
-          <div class="team-inline">
-            ${teamBadgeHTML(p.league, p.home, null, 24)}
-            <strong>${esc(p.home)}</strong>
-            <span class="muted">vs</span>
-            ${teamBadgeHTML(p.league, p.away, null, 24)}
-            <span>${esc(p.away)}</span>
+          <div class="table-matchup-stack">
+            ${teamStackHTML(p.league, p.home, p.home_logo, 44, "compact")}
+            <span class="center-vs">vs</span>
+            ${teamStackHTML(p.league, p.away, p.away_logo, 44, "compact")}
           </div>
         </td>
         <td><span class="mkt-tag">${esc(p.market)}</span></td>
@@ -1080,12 +1113,10 @@ function renderPicks() {
             <span class="mkt-tag">${esc(p.market)}</span>
           </div>
           <div class="pick-mobile-time">${esc(formatKickoffLabel(p))}</div>
-          <div class="team-inline">
-            ${teamBadgeHTML(p.league, p.home, null, 28)}
-            <strong>${esc(p.home)}</strong>
-            <span class="muted">vs</span>
-            ${teamBadgeHTML(p.league, p.away, null, 28)}
-            <strong>${esc(p.away)}</strong>
+          <div class="pick-mobile-teams">
+            ${teamStackHTML(p.league, p.home, p.home_logo, 54)}
+            <span class="center-vs">VS</span>
+            ${teamStackHTML(p.league, p.away, p.away_logo, 54)}
           </div>
           <div class="pick-mobile-pick">
             <div>
@@ -1252,7 +1283,7 @@ function buildDetailHTML(p, containerId) {
 
   const html = `
     <div class="kpi-grid" style="margin-bottom:0;">
-      <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="team-inline" style="margin-top:6px;">${teamBadgeHTML(p.league, p.home, p.home_logo, 34)}<strong>${esc(p.home)}</strong> <span class="muted">vs</span> ${teamBadgeHTML(p.league, p.away, p.away_logo, 34)}<strong>${esc(p.away)}</strong></div></div>
+      <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="modal-matchup-stack" style="margin-top:8px;">${teamStackHTML(p.league, p.home, p.home_logo, 48)}<span class="center-vs">VS</span>${teamStackHTML(p.league, p.away, p.away_logo, 48)}</div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Score</div><div class="kpi-val text-emerald">${mk.top_scores[0].score}</div><div class="kpi-sub">${(mk.top_scores[0].prob*100).toFixed(0)}% most likely result</div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Total Goals</div><div class="kpi-val">${mk.xg_total.toFixed(1)}</div><div class="kpi-sub">${esc(p.home)} ${mk.xg_home.toFixed(1)} – ${mk.xg_away.toFixed(1)} ${esc(p.away)}</div></div>
       <div class="kpi-box"><div class="kpi-label">Our Top Pick</div><div class="kpi-val" style="font-size:18px; color:var(--emerald);">${esc(plainPickLabel(p.best_pick.market, p.best_pick.label, p.home, p.away))}</div><div class="kpi-sub">${p.best_pick.prob_pct}% chance to win</div></div>
@@ -2002,7 +2033,7 @@ async function loadStandings(league) {
     tbody.innerHTML = data.rows.map((r) => `
       <tr>
         <td class="muted tabular">${r.pos}</td>
-        <td><div class="team-inline">${teamBadgeHTML(leagueCode, r.team, null, 24)}<strong>${esc(r.team)}</strong></div></td>
+        <td>${teamStackHTML(leagueCode, r.team, null, 36, "compact")}</td>
         <td class="num tabular">${r.p}</td>
         <td class="num tabular hide-xs">${r.w}</td>
         <td class="num tabular hide-xs">${r.d}</td>
@@ -2075,27 +2106,6 @@ function addToSlip(item) {
   toast(`Added "${item.selection}" to your slip`);
 }
 
-function resolveSlipItemTeams(it) {
-  const matched = it.fixture_id
-    ? (state.upcoming || []).find((m) => m.id === it.fixture_id)
-    : null;
-  const parts = String(it.match || "").split(" vs ");
-  const home = (matched && matched.home) || it.home || parts[0] || "";
-  const away = (matched && matched.away) || it.away || parts[1] || "";
-  let leagueCode = (matched && matched.league) || it.league_code || "";
-  if (!leagueCode && it.league && state.leagues) {
-    const found = state.leagues.find((l) => l.name === it.league || l.code === it.league);
-    if (found) leagueCode = found.code;
-  }
-  return {
-    leagueCode,
-    home,
-    away,
-    homeLogo: (matched && matched.home_logo) || it.home_logo || "",
-    awayLogo: (matched && matched.away_logo) || it.away_logo || "",
-  };
-}
-
 function renderSlip() {
   $("#slip-count").textContent = state.slip.length;
   if ($("#mobile-slip-count")) $("#mobile-slip-count").textContent = state.slip.length;
@@ -2106,17 +2116,17 @@ function renderSlip() {
     return;
   }
   wrap.innerHTML = state.slip.map((it, i) => {
-    const meta = resolveSlipItemTeams(it);
+    const meta = resolveItemTeams(it);
     const teamsBlock = meta.home && meta.away
       ? `
         <div class="slip-item-teams">
           <div class="slip-team-side">
-            ${teamBadgeHTML(meta.leagueCode, meta.home, meta.homeLogo, 42)}
+            ${teamBadgeHTML(meta.leagueCode, meta.home, meta.homeLogo, 50)}
             <span class="slip-team-name">${esc(meta.home)}</span>
           </div>
           <span class="center-vs">VS</span>
           <div class="slip-team-side">
-            ${teamBadgeHTML(meta.leagueCode, meta.away, meta.awayLogo, 42)}
+            ${teamBadgeHTML(meta.leagueCode, meta.away, meta.awayLogo, 50)}
             <span class="slip-team-name">${esc(meta.away)}</span>
           </div>
         </div>
