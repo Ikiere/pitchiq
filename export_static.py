@@ -7,6 +7,7 @@ import shutil
 from collections import defaultdict
 from typing import Any, Dict, List
 
+import ai_analyst
 import espn_sync
 from engine import CURRENT_SEASON, LEAGUE_META, PitchIQEngine
 
@@ -61,6 +62,7 @@ def export_bundle(out_dir: str = DIST_DIR) -> Dict[str, Any]:
     os.makedirs(api_dir, exist_ok=True)
 
     upcoming = engine.get_upcoming_predictions()
+    ai_analyst.enrich_predictions(upcoming, fetch_news=True, use_openrouter=True)
     value_count = sum(len(p["value_bets"]) for p in upcoming)
     tables: Dict[str, Any] = {}
     teams: Dict[str, List[str]] = {}

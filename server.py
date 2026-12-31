@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import ai_analyst
 import download_data
 import espn_sync
 from engine import CURRENT_SEASON, DATA_DIR, LEAGUE_META, PitchIQEngine, evaluate_odds, load_fixtures
@@ -52,6 +53,7 @@ def startup_event() -> None:
 def api_overview() -> Dict[str, Any]:
     with engine_lock:
         upcoming = engine.get_upcoming_predictions()
+        ai_analyst.enrich_predictions(upcoming, fetch_news=False, use_openrouter=False)
         value_count = sum(len(p["value_bets"]) for p in upcoming)
         return {
             "total_matches": engine.total_matches,
@@ -92,6 +94,7 @@ def api_picks() -> Dict[str, Any]:
 def api_bootstrap() -> Dict[str, Any]:
     with engine_lock:
         upcoming = engine.get_upcoming_predictions()
+        ai_analyst.enrich_predictions(upcoming, fetch_news=False, use_openrouter=False)
         value_count = sum(len(p["value_bets"]) for p in upcoming)
         tables = {}
         teams = {}
@@ -151,12 +154,14 @@ def api_live() -> Dict[str, Any]:
         else:
             engine.fixtures = load_fixtures(engine.matches_by_league)
             engine.last_updated = time.strftime("%Y-%m-%d %H:%M")
+        upcoming = engine.get_upcoming_predictions()
+        ai_analyst.enrich_predictions(upcoming, fetch_news=False, use_openrouter=False)
         return {
             "ok": True,
             "new_results_ingested": added,
             "total_matches": engine.total_matches,
             "last_updated": engine.last_updated,
-            "upcoming": engine.get_upcoming_predictions(),
+            "upcoming": upcoming,
             "recent_results": engine.get_recent_results(),
             "picks": engine.get_top_value_picks(),
             "sportybet": engine.get_sportybet_recommendations(),
@@ -330,6 +335,9 @@ def api_refresh() -> Dict[str, Any]:
     added = espn_sync.ingest_finished_matches(espn_data["finished"])
     with engine_lock:
         engine.load_and_train(use_backtest_cache=True)
+        upcoming = engine.get_upcoming_predictions()
+    ai_analyst.enrich_predictions(upcoming, fetch_news=True, use_openrouter=True)
+    with engine_lock:
         return {
             "ok": True,
             "leagues_refreshed": updated,

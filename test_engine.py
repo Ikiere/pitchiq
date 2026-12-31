@@ -4,6 +4,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
+from ai_analyst import build_rule_based_insight, match_fixture_news
 from engine import (
     LeagueModel,
     MatchRecord,
@@ -147,6 +148,28 @@ class EngineMathTests(unittest.TestCase):
         self.assertFalse(grade_pick("1X", 0, 2))
         self.assertTrue(grade_pick("O1.5", 2, 0))
         self.assertIsNone(grade_pick("DNB_H", 1, 1))
+
+    def test_news_matching_and_rule_based_insight(self):
+        pool = {
+            "E0": [
+                {"headline": "Manchester United striker ruled out with hamstring injury", "description": "Doubtful for Brighton clash", "url": "https://example.com/1", "source": "ESPN"},
+                {"headline": "Tennis tournament preview", "description": "Grand slam news", "url": "https://example.com/2", "source": "ESPN"},
+            ],
+            "_GLOBAL": [],
+        }
+        matched = match_fixture_news("E0", "Brighton", "Man United", pool)
+        self.assertEqual(len(matched), 1)
+        pred = {
+            "home": "Brighton",
+            "away": "Man United",
+            "markets": {"xg_home": 1.6, "xg_away": 1.2, "xg_total": 2.8},
+            "best_pick": {"code": "1X", "label": "Brighton or Draw (1X)", "prob_pct": 74.0},
+            "form": {"home_all": {"ppg": 2.2, "gf_avg": 1.8}, "away_all": {"ppg": 1.4, "gf_avg": 1.1}},
+        }
+        ins = build_rule_based_insight(pred, matched)
+        self.assertEqual(ins["risk_level"], "Medium")
+        self.assertIn("News check:", ins["news_alert"])
+        self.assertEqual(len(ins["news_headlines"]), 1)
 
 
 class ServerIntegrationTests(unittest.TestCase):

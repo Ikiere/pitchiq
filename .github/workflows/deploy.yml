@@ -44,6 +44,8 @@ jobs:
         run: python -u download_data.py
 
       - name: Export static site & precomputed predictions
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: python -u export_static.py
 
       - name: Setup Pages

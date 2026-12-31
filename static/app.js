@@ -545,6 +545,9 @@ function matchCardHTML(m) {
         </div>
       </div>
 
+      ${m.ai && m.ai.news_alert ? `<div class="news-alert">${esc(m.ai.news_alert)}</div>` : ""}
+      ${m.ai && m.ai.summary ? `<p class="ai-note">${esc(m.ai.summary)}</p>` : ""}
+
       <div class="card-actions">
         <button class="btn-mini" data-open-match="${esc(m.id)}">Full Stats &amp; Odds</button>
         <button class="btn-mini" data-quick-slip="${esc(m.id)}">+ Add to Slip</button>
@@ -805,6 +808,29 @@ function buildDetailHTML(p, containerId) {
     ? p.h2h.map((g) => `<div style="display:flex; justify-content:space-between; font-size:13px; padding:5px 0; border-bottom:1px solid var(--border);"><span class="muted tabular">${g.date}</span><span>${esc(g.home)} <strong>${g.score}</strong> ${esc(g.away)}</span></div>`).join("")
     : `<p class="muted small">No recent head-to-head games in the last 10 seasons.</p>`;
 
+  const ai = p.ai || null;
+  const newsHeadlines = (ai && ai.news_headlines) || [];
+  const newsHTML = newsHeadlines.length
+    ? `<div class="news-list">${newsHeadlines.map((n) => `
+        <a class="news-link" href="${esc(n.url || "#")}" target="_blank" rel="noopener noreferrer">
+          <span>${esc(n.headline)}</span>
+          <span class="small muted" style="flex-shrink:0;">${esc(n.source || "News")}</span>
+        </a>
+      `).join("")}</div>`
+    : `<p class="muted small">No recent team headlines found for this matchup.</p>`;
+
+  const aiBoxHTML = ai ? `
+    <div class="detail-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+        <h4 style="margin-bottom:0;">Match Outlook &amp; News Check</h4>
+        <span class="ev-badge ${ai.risk_level === "High" ? "ev-neg" : (ai.risk_level === "Medium" ? "ev-mid" : "ev-pos")}">Risk: ${esc(ai.risk_level || "Low")}</span>
+      </div>
+      <p style="font-size:14px; color:var(--text); margin-bottom:8px;">${esc(ai.summary)}</p>
+      ${ai.news_alert ? `<div class="news-alert" style="margin-bottom:10px;">${esc(ai.news_alert)}</div>` : ""}
+      ${newsHTML}
+    </div>
+  ` : "";
+
   const html = `
     <div class="kpi-grid" style="margin-bottom:0;">
       <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="team-inline" style="margin-top:6px;">${teamBadgeHTML(p.league, p.home, p.home_logo, 26)}<strong>${esc(p.home)}</strong> <span class="muted">vs</span> ${teamBadgeHTML(p.league, p.away, p.away_logo, 26)}<strong>${esc(p.away)}</strong></div></div>
@@ -812,6 +838,8 @@ function buildDetailHTML(p, containerId) {
       <div class="kpi-box"><div class="kpi-label">Expected Total Goals</div><div class="kpi-val">${mk.xg_total.toFixed(1)}</div><div class="kpi-sub">${esc(p.home)} ${mk.xg_home.toFixed(1)} – ${mk.xg_away.toFixed(1)} ${esc(p.away)}</div></div>
       <div class="kpi-box"><div class="kpi-label">Our Top Pick</div><div class="kpi-val" style="font-size:18px; color:var(--emerald);">${esc(plainPickLabel(p.best_pick.market, p.best_pick.label, p.home, p.away))}</div><div class="kpi-sub">${p.best_pick.prob_pct}% chance to win</div></div>
     </div>
+
+    ${aiBoxHTML}
 
     <div class="detail-grid">
       <div class="detail-box">
@@ -1315,6 +1343,7 @@ async function syncLiveWithESPN(silent = false) {
         away_score: aScore,
         home_logo: homeLogo || existing?.home_logo || "",
         away_logo: awayLogo || existing?.away_logo || "",
+        ai: existing?.ai || pred.ai || null,
         market_odds: mergedOdds,
       });
     });

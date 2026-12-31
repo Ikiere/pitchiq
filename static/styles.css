@@ -569,6 +569,40 @@ html, body {
   gap: 8px;
 }
 
+.ai-note {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.news-alert {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fde68a;
+  background: var(--amber-dim);
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.news-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text);
+  text-decoration: none;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.news-link:last-child { border-bottom: 0; }
+.news-link:hover { color: var(--emerald); }
+
 /* Recently Finished Results */
 .recent-section {
   margin-top: 28px;
