@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>PitchIQ — Football Predictions, Live Scores &amp; SportyBet Picks</title>
   <meta name="description" content="Football predictions, live scores, and SportyBet market analysis (1X2, Double Chance, Over/Under, GG/NG, Handicap) across 12 European leagues." />
-  <link rel="icon" type="image/png" href="static/logo.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="static/favicon.png" />
+  <link rel="icon" href="static/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" sizes="180x180" href="static/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -88,6 +90,7 @@
           <span class="muted small" id="upcoming-subtitle"></span>
         </div>
         <div id="upcoming-grid" class="match-grid"></div>
+        <div class="pagination-bar" id="upcoming-pagination" hidden></div>
 
         <!-- Recently Finished Strip -->
         <div id="recent-strip" class="recent-section" hidden>
@@ -144,6 +147,7 @@
 
         <!-- Mobile Cards (zero cramped columns) -->
         <div id="picks-mobile-list" class="picks-mobile-grid mobile-only-grid"></div>
+        <div class="pagination-bar" id="picks-pagination" hidden></div>
       </section>
 
       <!-- TAB 3: COMPARE ANY TWO TEAMS -->
@@ -191,6 +195,7 @@
 
         <div class="subview active" id="subview-results">
           <div id="results-full-grid" class="recent-grid"></div>
+          <div class="pagination-bar" id="results-pagination" hidden></div>
         </div>
 
         <div class="subview" id="subview-slips">

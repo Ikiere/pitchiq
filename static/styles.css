@@ -1,16 +1,17 @@
 :root {
-  --bg: #0d1311;
-  --surface: #141c19;
-  --surface-2: #1a2420;
-  --surface-3: #22302b;
-  --border: rgba(220, 240, 230, 0.1);
-  --border-strong: rgba(220, 240, 230, 0.2);
-  --text: #f2f6f4;
-  --muted: #a6bab0;
-  --subtle: #84998e;
-  --emerald: #22c55e;
-  --emerald-dim: rgba(34, 197, 94, 0.14);
-  --emerald-hover: #16a34a;
+  --bg: #0c120d;
+  --surface: #131b14;
+  --surface-2: #1a251b;
+  --surface-3: #223023;
+  --border: rgba(215, 245, 175, 0.11);
+  --border-strong: rgba(215, 245, 175, 0.22);
+  --text: #f3f7f2;
+  --muted: #a6b9a6;
+  --subtle: #829783;
+  --emerald: #b5f603;
+  --emerald-dim: rgba(181, 246, 3, 0.14);
+  --emerald-hover: #9fe000;
+  --emerald-soft: #d9fc7a;
   --amber: #f59e0b;
   --amber-dim: rgba(245, 158, 11, 0.14);
   --red: #ef4444;
@@ -30,7 +31,7 @@
 }
 
 ::selection {
-  background: rgba(34, 197, 94, 0.28);
+  background: rgba(181, 246, 3, 0.26);
   color: var(--text);
 }
 
@@ -83,7 +84,7 @@ html, body {
   justify-content: space-between;
   gap: 16px;
   padding: 14px 0;
-  background: rgba(13, 19, 17, 0.92);
+  background: rgba(12, 18, 13, 0.92);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
@@ -158,7 +159,7 @@ html, body {
 
 .btn-primary {
   background: var(--emerald);
-  color: #062110;
+  color: #071302;
   border: 0;
   border-radius: var(--radius-sm);
   padding: 10px 18px;
@@ -183,7 +184,7 @@ html, body {
 .btn-slip {
   background: var(--emerald-dim);
   color: var(--emerald);
-  border: 1px solid rgba(34, 197, 94, 0.32);
+  border: 1px solid rgba(181, 246, 3, 0.34);
   border-radius: var(--radius-sm);
   padding: 8px 14px;
   font-size: 13.5px;
@@ -191,11 +192,11 @@ html, body {
   align-items: center;
   gap: 8px;
 }
-.btn-slip:hover { background: rgba(34, 197, 94, 0.22); }
+.btn-slip:hover { background: rgba(181, 246, 3, 0.22); }
 
 .slip-badge {
   background: var(--emerald);
-  color: #062110;
+  color: #071302;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
@@ -435,7 +436,7 @@ html, body {
   padding: 3px 9px;
   border-radius: 999px;
 }
-.conf-high { background: var(--emerald-dim); color: #86efac; }
+.conf-high { background: var(--emerald-dim); color: var(--emerald-soft); }
 .conf-medium { background: var(--amber-dim); color: #fcd34d; }
 .conf-low { background: var(--surface-3); color: var(--muted); }
 
@@ -569,7 +570,7 @@ html, body {
   border-radius: 6px;
   white-space: nowrap;
 }
-.live-win { background: var(--emerald-dim); color: #86efac; }
+.live-win { background: var(--emerald-dim); color: var(--emerald-soft); }
 .live-draw { background: var(--amber-dim); color: #fcd34d; }
 .live-lose { background: var(--red-dim); color: #fca5a5; }
 
@@ -761,7 +762,7 @@ html, body {
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
 }
-.ev-pos { background: var(--emerald-dim); color: #86efac; }
+.ev-pos { background: var(--emerald-dim); color: var(--emerald-soft); }
 .ev-mid { background: var(--amber-dim); color: #fcd34d; }
 .ev-neg { background: var(--red-dim); color: #fca5a5; }
 
@@ -823,7 +824,7 @@ html, body {
   display: grid;
   place-items: center;
 }
-.form-W { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+.form-W { background: rgba(181, 246, 3, 0.2); color: var(--emerald-soft); }
 .form-D { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
 .form-L { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
 
@@ -1168,7 +1169,7 @@ body.gate-locked .app-shell {
   color: #fcd34d;
 }
 .gate-status-line.is-ready {
-  color: #86efac;
+  color: var(--emerald-soft);
 }
 .gate-legal-links {
   display: inline-flex;
@@ -1189,8 +1190,8 @@ body.gate-locked .app-shell {
   gap: 12px;
   min-height: 44px;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   font-size: 13.5px;
   line-height: 1.45;
@@ -1202,8 +1203,8 @@ body.gate-locked .app-shell {
   -webkit-tap-highlight-color: transparent;
 }
 .gate-check-row:has(input:checked) {
-  border-color: rgba(16, 185, 129, 0.45);
-  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(181, 246, 3, 0.5);
+  background: rgba(181, 246, 3, 0.1);
 }
 .gate-check-row input {
   margin-top: 2px;
@@ -1319,6 +1320,69 @@ body.gate-locked .app-shell {
   grid-template-columns: 1fr auto auto;
   gap: 8px;
   align-items: center;
+}
+
+/* Pagination Bar */
+.pagination-bar {
+  margin-top: 18px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+.pagination-bar[hidden] { display: none; }
+.pagination-info {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.page-btn {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.page-btn:hover:not(:disabled) {
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+.page-btn.active {
+  background: var(--emerald);
+  border-color: var(--emerald);
+  color: #071302;
+  font-weight: 800;
+}
+.page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.page-ellipsis {
+  padding: 0 4px;
+  color: var(--subtle);
+  font-size: 13px;
 }
 
 /* Mobile Bottom Navigation */
@@ -1488,7 +1552,7 @@ body.gate-locked .app-shell {
     z-index: 70;
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    background: rgba(16, 23, 20, 0.96);
+    background: rgba(15, 22, 16, 0.96);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--border-strong);
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom));

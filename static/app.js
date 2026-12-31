@@ -19,6 +19,9 @@ const state = {
   statsSubtab: "results",
   timeFilter: "all",
   picksMode: "all",
+  matchesPage: 1,
+  picksPage: 1,
+  resultsPage: 1,
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
 };
 
@@ -363,6 +366,7 @@ function bindEvents() {
       $$("#time-filter .seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.timeFilter = btn.dataset.time;
+      state.matchesPage = 1;
       renderMatches();
     });
   });
@@ -372,12 +376,19 @@ function bindEvents() {
       $$("#picks-mode .seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.picksMode = btn.dataset.mode;
+      state.picksPage = 1;
       renderPicks();
     });
   });
 
-  $("#filter-league").addEventListener("change", renderMatches);
-  $("#search-team").addEventListener("input", renderMatches);
+  $("#filter-league").addEventListener("change", () => {
+    state.matchesPage = 1;
+    renderMatches();
+  });
+  $("#search-team").addEventListener("input", () => {
+    state.matchesPage = 1;
+    renderMatches();
+  });
 
   $("#pred-league").addEventListener("change", () => loadPredictorTeams($("#pred-league").value));
   $("#btn-run-predict").addEventListener("click", runCustomPrediction);
@@ -487,6 +498,61 @@ function populateLeagueSelectors() {
 }
 
 /* ---------- Matches View (Live + Upcoming) ---------- */
+function buildPageNumbers(current, total) {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+function paginateAndRender(containerEl, items, currentPage, pageSize, onPageChange) {
+  const total = items.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.max(1, Math.min(currentPage, totalPages));
+  const start = (safePage - 1) * pageSize;
+  const pageItems = items.slice(start, start + pageSize);
+
+  if (!containerEl) return { pageItems, safePage, totalPages };
+  if (total <= pageSize) {
+    containerEl.hidden = true;
+    containerEl.innerHTML = "";
+    return { pageItems, safePage, totalPages };
+  }
+
+  const fromNum = start + 1;
+  const toNum = Math.min(start + pageItems.length, total);
+  const nums = buildPageNumbers(safePage, totalPages);
+
+  containerEl.hidden = false;
+  containerEl.innerHTML = `
+    <span class="pagination-info">Showing ${fromNum}–${toNum} of ${total} · Page ${safePage} of ${totalPages}</span>
+    <nav class="pagination-controls" aria-label="Pagination">
+      <button type="button" class="page-btn" data-page="${safePage - 1}" ${safePage <= 1 ? "disabled" : ""}>Prev</button>
+      ${nums.map((n) => (n === "..."
+        ? `<span class="page-ellipsis" aria-hidden="true">…</span>`
+        : `<button type="button" class="page-btn ${n === safePage ? "active" : ""}" data-page="${n}" ${n === safePage ? 'aria-current="page"' : ""}>${n}</button>`)).join("")}
+      <button type="button" class="page-btn" data-page="${safePage + 1}" ${safePage >= totalPages ? "disabled" : ""}>Next</button>
+    </nav>
+  `;
+
+  containerEl.querySelectorAll("[data-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = Number(btn.dataset.page);
+      if (!Number.isFinite(next) || next < 1 || next > totalPages || next === safePage) return;
+      onPageChange(next);
+    });
+  });
+
+  return { pageItems, safePage, totalPages };
+}
+
 function renderMatches() {
   const league = $("#filter-league").value;
   const q = ($("#search-team").value || "").trim().toLowerCase();
@@ -537,10 +603,15 @@ function renderMatches() {
 
   const targetList = state.timeFilter === "live" ? liveGames : preGames;
   $("#upcoming-heading").querySelector("h2").textContent = state.timeFilter === "live" ? "Playing Right Now" : "Present & Upcoming Matches";
-  $("#upcoming-subtitle").textContent = `${targetList.length} match${targetList.length === 1 ? "" : "es"} shown`;
+  $("#upcoming-subtitle").textContent = `${targetList.length} match${targetList.length === 1 ? "" : "es"} found`;
 
   const grid = $("#upcoming-grid");
+  const pagEl = $("#upcoming-pagination");
   if (!targetList.length) {
+    if (pagEl) {
+      pagEl.hidden = true;
+      pagEl.innerHTML = "";
+    }
     const nextMatch = state.upcoming.find((m) => m.date >= today);
     const nextHint = nextMatch
       ? ` Next scheduled kickoff: <strong>${esc(formatMatchDate(nextMatch.date, nextMatch.time))}</strong>.`
@@ -555,8 +626,16 @@ function renderMatches() {
     return;
   }
 
-  grid.innerHTML = targetList.map((m) => matchCardHTML(m)).join("");
-  wireMatchCards(grid, targetList);
+  const { pageItems, safePage } = paginateAndRender(pagEl, targetList, state.matchesPage, 12, (nextPage) => {
+    state.matchesPage = nextPage;
+    renderMatches();
+    const hd = $("#upcoming-heading");
+    if (hd) hd.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  state.matchesPage = safePage;
+
+  grid.innerHTML = pageItems.map((m) => matchCardHTML(m)).join("");
+  wireMatchCards(grid, pageItems);
 }
 
 function wireMatchCards(container, list) {
@@ -741,12 +820,23 @@ function renderRecentStrip() {
 
 function renderFullResults() {
   const grid = $("#results-full-grid");
+  const pagEl = $("#results-pagination");
   if (!grid) return;
   if (!state.recentResults.length) {
+    if (pagEl) {
+      pagEl.hidden = true;
+      pagEl.innerHTML = "";
+    }
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No finished games recorded in the last few days yet.</div>`;
     return;
   }
-  grid.innerHTML = state.recentResults.map(resultCardHTML).join("");
+  const { pageItems, safePage } = paginateAndRender(pagEl, state.recentResults, state.resultsPage, 12, (nextPage) => {
+    state.resultsPage = nextPage;
+    renderFullResults();
+    grid.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  state.resultsPage = safePage;
+  grid.innerHTML = pageItems.map(resultCardHTML).join("");
 }
 
 /* ---------- Best Bets & Ready-Made Slips ---------- */
@@ -828,8 +918,13 @@ function renderPicks() {
 
   const tbody = $("#picks-tbody");
   const mobileWrap = $("#picks-mobile-list");
+  const pagEl = $("#picks-pagination");
 
   if (!list || !list.length) {
+    if (pagEl) {
+      pagEl.hidden = true;
+      pagEl.innerHTML = "";
+    }
     tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center; padding:28px;">No picks found for <strong>${esc(state.picksMode)}</strong> right now. Try <strong>All Markets</strong> or click <strong>Check Live</strong>.</td></tr>`;
     if (mobileWrap) {
       mobileWrap.innerHTML = `<div class="empty-state">No picks found for <strong>${esc(state.picksMode)}</strong> right now.</div>`;
@@ -837,7 +932,15 @@ function renderPicks() {
     return;
   }
 
-  tbody.innerHTML = list.map((p, idx) => {
+  const { pageItems, safePage } = paginateAndRender(pagEl, list, state.picksPage, 15, (nextPage) => {
+    state.picksPage = nextPage;
+    renderPicks();
+    const bar = $("#picks-mode");
+    if (bar) bar.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  state.picksPage = safePage;
+
+  tbody.innerHTML = pageItems.map((p, idx) => {
     const selLabel = p.selection || p.label;
     const prob = (p.prob_pct || 0) / 100;
     const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
@@ -875,7 +978,7 @@ function renderPicks() {
   }).join("");
 
   if (mobileWrap) {
-    mobileWrap.innerHTML = list.map((p, idx) => {
+    mobileWrap.innerHTML = pageItems.map((p, idx) => {
       const selLabel = p.selection || p.label;
       const prob = (p.prob_pct || 0) / 100;
       const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
@@ -917,7 +1020,7 @@ function renderPicks() {
 
   const wireOddsInput = (inp, verdictAttr) => {
     const idx = Number(inp.dataset.pickOdds ?? inp.dataset.mPickOdds);
-    const p = list[idx];
+    const p = pageItems[idx];
     const od = parseFloat(inp.value);
     const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
     const html = formatPickVerdict((p.prob_pct || 0) / 100, od, sharpProb);
@@ -937,7 +1040,7 @@ function renderPicks() {
   $$("#view-picks [data-add-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.addPick);
-      const p = list[idx];
+      const p = pageItems[idx];
       const dInp = tbody.querySelector(`[data-pick-odds="${idx}"]`);
       const mInp = mobileWrap ? mobileWrap.querySelector(`[data-m-pick-odds="${idx}"]`) : null;
       const od = parseFloat(mInp?.value) || parseFloat(dInp?.value) || p.odds || p.fair_odds;
