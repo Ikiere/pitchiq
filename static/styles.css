@@ -1061,10 +1061,10 @@ body.gate-locked .app-shell {
   position: fixed;
   inset: 0;
   z-index: 200;
-  background: rgba(7, 11, 10, 0.78);
+  background: rgba(7, 11, 10, 0.8);
   display: grid;
   place-items: center;
-  padding: 18px;
+  padding: 16px;
 }
 .gate-backdrop[hidden] {
   display: none;
@@ -1072,15 +1072,20 @@ body.gate-locked .app-shell {
 
 .gate-card {
   width: min(620px, 100%);
-  max-height: 92vh;
+  max-height: calc(100dvh - 32px);
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  padding: 20px 22px;
-  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.7);
+  padding: 18px 20px;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.72);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.gate-head {
+  flex-shrink: 0;
 }
 
 .gate-pill {
@@ -1094,28 +1099,30 @@ body.gate-locked .app-shell {
   margin-bottom: 6px;
 }
 .gate-head h2 {
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
 
 .gate-scroll {
+  flex: 1 1 auto;
+  min-height: 90px;
   overflow-y: auto;
-  max-height: 320px;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
 
 .gate-notice-item strong {
   display: block;
   font-size: 14px;
   color: var(--text);
-  margin-bottom: 3px;
+  margin-bottom: 2px;
 }
 .gate-notice-item p {
   font-size: 13.5px;
@@ -1129,6 +1136,7 @@ body.gate-locked .app-shell {
 }
 
 .gate-status-line {
+  flex-shrink: 0;
   font-size: 12.5px;
   font-weight: 600;
   color: #fcd34d;
@@ -1138,6 +1146,7 @@ body.gate-locked .app-shell {
 }
 
 .gate-check-row {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -1147,13 +1156,14 @@ body.gate-locked .app-shell {
 }
 .gate-check-row input {
   margin-top: 3px;
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   accent-color: var(--emerald);
   flex-shrink: 0;
 }
 
 .gate-actions {
+  flex-shrink: 0;
   display: flex;
   justify-content: flex-end;
   gap: 10px;
@@ -1162,6 +1172,103 @@ body.gate-locked .app-shell {
 .gate-actions .btn-primary:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* SportyBet Market Mini-Grid on Match Cards */
+.card-market-pills {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.cm-pill {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cm-pill-label {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.cm-pill-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Horizontal Scroll Filter Bars & Market Tag */
+.scroll-x {
+  max-width: 100%;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.scroll-x::-webkit-scrollbar { display: none; }
+.scroll-x .seg-btn { white-space: nowrap; }
+
+.market-filter-bar {
+  margin-bottom: 16px;
+}
+
+.mkt-tag {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* Mobile Pick Cards (Replaces Dense Table on Mobile) */
+.mobile-only-grid { display: none; }
+.picks-mobile-grid {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+}
+.pick-mobile-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pick-mobile-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.pick-mobile-pick {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
+}
+.pick-mobile-controls {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Mobile Bottom Navigation */
+.mobile-bottom-nav {
+  display: none;
 }
 
 /* Footer & Legal Pages */
@@ -1204,7 +1311,7 @@ body.gate-locked .app-shell {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 26px 28px;
+  padding: 24px 26px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1219,9 +1326,112 @@ body.gate-locked .app-shell {
   .bt-two-col, .detail-grid { grid-template-columns: 1fr; }
   .predictor-bar { grid-template-columns: 1fr 1fr; }
 }
-@media (max-width: 680px) {
+
+@media (max-width: 768px) {
+  .app-shell {
+    padding: 0 14px 96px;
+  }
+  .desktop-only, .desktop-only-block { display: none !important; }
+  .mobile-only-grid { display: flex; }
+
+  .topbar {
+    padding: 10px 0;
+    gap: 10px;
+  }
+  .brand-title { font-size: 19px; }
+  .brand-sub { font-size: 11.5px; }
+
+  .welcome-strip {
+    padding: 12px 14px;
+    gap: 10px;
+    margin: 12px 0 14px;
+  }
+  .welcome-copy { font-size: 13px; }
+
+  .toolbar { gap: 10px; }
+  .toolbar-right { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .toolbar-right .control-select, .toolbar-right .control-input { min-width: 0; width: 100%; }
+
   .predictor-bar { grid-template-columns: 1fr; }
-  .match-grid { grid-template-columns: 1fr; }
-  .mkt-row { grid-template-columns: 1.2fr 0.7fr 0.75fr auto; }
+  .match-grid { grid-template-columns: 1fr; gap: 12px; }
+  .card-market-pills { grid-template-columns: repeat(2, 1fr); }
+
+  .hide-xs { display: none; }
+
+  /* Full-screen Mobile Modals & Slip Drawer */
+  .modal-backdrop { padding: 0; }
+  .modal-sheet {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+  }
+  .mkt-row { grid-template-columns: 1.25fr 0.7fr 0.8fr auto; }
   .mkt-row .hide-sm { display: none; }
+
+  .slip-drawer {
+    width: 100vw;
+    height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* Gate Modal Guaranteed Fit on Small Phones */
+  .gate-backdrop { padding: 10px; }
+  .gate-card {
+    max-height: calc(100dvh - 20px);
+    padding: 14px 16px;
+    gap: 10px;
+  }
+  .gate-head h2 { font-size: 18px; }
+  .gate-scroll { padding: 10px 12px; gap: 9px; }
+  .gate-notice-item p { font-size: 13px; }
+  .gate-check-row { font-size: 12.5px; }
+  .gate-actions {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 8px;
+  }
+  .gate-actions button {
+    width: 100%;
+    justify-content: center;
+    padding: 10px 12px;
+    font-size: 13.5px;
+  }
+
+  /* Sticky Bottom App Navigation */
+  .mobile-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    background: rgba(16, 23, 20, 0.96);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--border-strong);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    gap: 2px;
+  }
+  .m-nav-btn {
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 6px 4px;
+    border-radius: 9px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    min-height: 46px;
+  }
+  .m-nav-btn.active {
+    color: var(--emerald);
+    background: var(--emerald-dim);
+  }
 }

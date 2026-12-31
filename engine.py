@@ -238,6 +238,7 @@ def compute_markets(lam_h: float, lam_a: float, rho: float = DIXON_COLES_RHO_DEF
     mat = build_score_matrix(lam_h, lam_a, rho)
     p_h = p_d = p_a = 0.0
     p_btts_yes = 0.0
+    p_h_minus_15 = p_a_minus_15 = 0.0
     ou = {0.5: 0.0, 1.5: 0.0, 2.5: 0.0, 3.5: 0.0, 4.5: 0.0}
     scores = []
 
@@ -250,6 +251,10 @@ def compute_markets(lam_h: float, lam_a: float, rho: float = DIXON_COLES_RHO_DEF
                 p_d += p
             else:
                 p_a += p
+            if i - j >= 2:
+                p_h_minus_15 += p
+            if j - i >= 2:
+                p_a_minus_15 += p
             if i > 0 and j > 0:
                 p_btts_yes += p
             tot = i + j
@@ -275,6 +280,14 @@ def compute_markets(lam_h: float, lam_a: float, rho: float = DIXON_COLES_RHO_DEF
         "double_chance": {"1X": _entry(p_h + p_d), "X2": _entry(p_d + p_a), "12": _entry(p_h + p_a)},
         "btts": {"yes": _entry(p_btts_yes), "no": _entry(1.0 - p_btts_yes)},
         "dnb": {"H": _entry(p_dnb_h), "A": _entry(p_dnb_a)},
+        "handicap": {
+            "H-1.5": _entry(p_h_minus_15),
+            "A+1.5": _entry(1.0 - p_h_minus_15),
+            "A-1.5": _entry(p_a_minus_15),
+            "H+1.5": _entry(1.0 - p_a_minus_15),
+            "H0": _entry(p_dnb_h),
+            "A0": _entry(p_dnb_a),
+        },
         "over_under": {
             f"{line}": {"over": _entry(p), "under": _entry(1.0 - p)}
             for line, p in ou.items()
@@ -861,14 +874,22 @@ def grade_pick(code: str, fthg: int, ftag: int) -> Optional[bool]:
         return tot <= 2
     if code == "U3.5":
         return tot <= 3
-    if code == "Yes":
+    if code in ("Yes", "GG"):
         return fthg > 0 and ftag > 0
-    if code == "No":
+    if code in ("No", "NG"):
         return fthg == 0 or ftag == 0
-    if code == "DNB_H":
+    if code in ("DNB_H", "H0"):
         return None if fthg == ftag else fthg > ftag
-    if code == "DNB_A":
+    if code in ("DNB_A", "A0"):
         return None if fthg == ftag else ftag > fthg
+    if code == "H-1.5":
+        return (fthg - ftag) >= 2
+    if code == "A+1.5":
+        return (fthg - ftag) <= 1
+    if code == "A-1.5":
+        return (ftag - fthg) >= 2
+    if code == "H+1.5":
+        return (ftag - fthg) <= 1
     return None
 
 
@@ -1600,27 +1621,31 @@ class PitchIQEngine:
 
     def get_sportybet_recommendations(self) -> Dict[str, Any]:
         """
-        Curate SportyBet-ready plays separated into:
-        - singles: Positive EV value bets filtered for sharp-market agreement & data depth
-        - safe_legs: One best high-probability low-variance leg per match (1X, X2, O1.5, DNB, U3.5)
-        - suggested_tickets: Auto-built 2-leg Banker, 3-leg Balanced, and 4-leg Weekend slips
+        Curate SportyBet-ready plays across ALL major markets:
+        1X2, Double Chance, Over/Under, GG / NG, and Handicap — plus Value Singles and multi-market tickets.
         """
         preds = self.get_upcoming_predictions()
         singles: List[Dict[str, Any]] = []
-        safe_legs: List[Dict[str, Any]] = []
+        by_market: Dict[str, List[Dict[str, Any]]] = {
+            "1X2": [],
+            "Double Chance": [],
+            "Over/Under": [],
+            "GG / NG": [],
+            "Handicap": [],
+        }
 
         for p in preds:
             min_w = p.get("min_team_weight", 0.0)
             if min_w < 4.0:
-                continue  # skip teams with too little recent sample weight
+                continue
 
             mk = p["markets"]
             sp = p.get("sharp_probs", {})
             mo = p["market_odds"]
+            hc = mk.get("handicap") or {}
 
             # 1. Value singles
             for vb in p["value_bets"]:
-                # Penalize model-only outliers that disagree heavily with Betfair Exchange
                 score = vb["ev_pct"] + (5.0 if vb.get("sharp_aligned", True) else -8.0) + (2.0 if min_w >= 8.0 else 0.0)
                 singles.append({
                     "fixture_id": p["id"],
@@ -1637,63 +1662,104 @@ class PitchIQEngine:
                     **vb,
                 })
 
-            # 2. Best low-variance safe leg per fixture (avoid correlated same-match legs)
-            candidates = [
-                ("Double Chance", "1X", f"{p['home']} or Draw (1X)", mk["double_chance"]["1X"]["prob"], sp.get("1X"), None),
-                ("Double Chance", "X2", f"Draw or {p['away']} (X2)", mk["double_chance"]["X2"]["prob"], sp.get("X2"), None),
-                ("Over/Under", "O1.5", "Over 1.5 Goals", mk["over_under"]["1.5"]["over"]["prob"], None, None),
-                ("Over/Under", "U3.5", "Under 3.5 Goals", mk["over_under"]["3.5"]["under"]["prob"], None, None),
-                ("Draw No Bet", "DNB_H", f"{p['home']} (DNB)", mk["dnb"]["H"]["prob"], sp.get("DNB_H"), None),
-                ("Draw No Bet", "DNB_A", f"{p['away']} (DNB)", mk["dnb"]["A"]["prob"], sp.get("DNB_A"), None),
-                ("1X2", "H", f"{p['home']} Win", mk["1x2"]["H"]["prob"], sp.get("H"), mo.get("H")),
-                ("1X2", "A", f"{p['away']} Win", mk["1x2"]["A"]["prob"], sp.get("A"), mo.get("A")),
-            ]
+            # 2. Best pick within EACH SportyBet market for this fixture
+            market_options: Dict[str, List[Tuple[str, str, float, Optional[float], Optional[float], float]]] = {
+                "1X2": [
+                    ("H", f"{p['home']} Win (1)", mk["1x2"]["H"]["prob"], sp.get("H"), mo.get("H"), 0.52),
+                    ("A", f"{p['away']} Win (2)", mk["1x2"]["A"]["prob"], sp.get("A"), mo.get("A"), 0.52),
+                ],
+                "Double Chance": [
+                    ("1X", f"{p['home']} or Draw (1X)", mk["double_chance"]["1X"]["prob"], sp.get("1X"), None, 0.72),
+                    ("X2", f"Draw or {p['away']} (X2)", mk["double_chance"]["X2"]["prob"], sp.get("X2"), None, 0.72),
+                ],
+                "Over/Under": [
+                    ("O1.5", "Over 1.5 Goals", mk["over_under"]["1.5"]["over"]["prob"], None, None, 0.72),
+                    ("O2.5", "Over 2.5 Goals", mk["over_under"]["2.5"]["over"]["prob"], sp.get("O25"), mo.get("O25"), 0.56),
+                    ("U2.5", "Under 2.5 Goals", mk["over_under"]["2.5"]["under"]["prob"], sp.get("U25"), mo.get("U25"), 0.56),
+                    ("U3.5", "Under 3.5 Goals", mk["over_under"]["3.5"]["under"]["prob"], None, None, 0.72),
+                ],
+                "GG / NG": [
+                    ("GG", "GG (Both Teams Score)", mk["btts"]["yes"]["prob"], None, None, 0.56),
+                    ("NG", "NG (Clean Sheet / No GG)", mk["btts"]["no"]["prob"], None, None, 0.56),
+                ],
+                "Handicap": [
+                    ("H-1.5", f"{p['home']} -1.5 Handicap", (hc.get("H-1.5") or {}).get("prob", 0.0), None, None, 0.46),
+                    ("A+1.5", f"{p['away']} +1.5 Handicap", (hc.get("A+1.5") or {}).get("prob", 0.0), None, None, 0.72),
+                    ("A-1.5", f"{p['away']} -1.5 Handicap", (hc.get("A-1.5") or {}).get("prob", 0.0), None, None, 0.46),
+                    ("H+1.5", f"{p['home']} +1.5 Handicap", (hc.get("H+1.5") or {}).get("prob", 0.0), None, None, 0.72),
+                    ("H0", f"{p['home']} (0 Handicap / DNB)", mk["dnb"]["H"]["prob"], sp.get("DNB_H"), None, 0.65),
+                    ("A0", f"{p['away']} (0 Handicap / DNB)", mk["dnb"]["A"]["prob"], sp.get("DNB_A"), None, 0.65),
+                ],
+            }
 
-            best_leg = None
-            best_leg_score = -1.0
-            for mkt, code, label, prob, sharp_pct, mkt_od in candidates:
-                if prob < 0.70:
-                    continue
-                sharp_p = (sharp_pct / 100.0) if sharp_pct is not None else None
-                # Blend model + sharp when available to avoid blind spots
-                cal_prob = (0.65 * prob + 0.35 * sharp_p) if sharp_p is not None else prob
-                if cal_prob < 0.70:
-                    continue
-                # Prefer sharp agreement and proven team weight
-                sharp_bonus = 0.02 if (sharp_p is not None and abs(prob - sharp_p) <= 0.05) else 0.0
-                leg_score = cal_prob + sharp_bonus + (0.01 if min_w >= 8.0 else 0.0)
-                if leg_score > best_leg_score:
-                    best_leg_score = leg_score
-                    best_leg = {
-                        "fixture_id": p["id"],
-                        "date": p["date"],
-                        "time": p["time"],
-                        "league": p["league"],
-                        "league_name": p["league_name"],
-                        "home": p["home"],
-                        "away": p["away"],
-                        "match": f"{p['home']} vs {p['away']}",
-                        "market": mkt,
-                        "code": code,
-                        "selection": label,
-                        "prob_pct": round(cal_prob * 100.0, 1),
-                        "model_pct": round(prob * 100.0, 1),
-                        "sharp_pct": sharp_pct,
-                        "fair_odds": round(1.0 / max(0.01, cal_prob), 2),
-                        "odds": mkt_od or round(1.0 / max(0.01, cal_prob), 2),
-                        "has_market_odds": mkt_od is not None,
-                        "xg": f"{mk['xg_home']:.2f} - {mk['xg_away']:.2f}",
-                        "confidence": p["confidence"],
-                        "_score": leg_score,
-                    }
+            for mkt_name, opts in market_options.items():
+                best_opt = None
+                best_score = -1.0
+                for code, label, prob, sharp_pct, mkt_od, min_prob in opts:
+                    if prob < min_prob:
+                        continue
+                    sharp_p = (sharp_pct / 100.0) if sharp_pct is not None else None
+                    cal_prob = (0.65 * prob + 0.35 * sharp_p) if sharp_p is not None else prob
+                    if cal_prob < min_prob:
+                        continue
+                    sharp_bonus = 0.02 if (sharp_p is not None and abs(prob - sharp_p) <= 0.05) else 0.0
+                    sc = cal_prob + sharp_bonus + (0.01 if min_w >= 8.0 else 0.0)
+                    if sc > best_score:
+                        best_score = sc
+                        best_opt = {
+                            "fixture_id": p["id"],
+                            "date": p["date"],
+                            "time": p["time"],
+                            "league": p["league"],
+                            "league_name": p["league_name"],
+                            "home": p["home"],
+                            "away": p["away"],
+                            "match": f"{p['home']} vs {p['away']}",
+                            "market": mkt_name,
+                            "code": code,
+                            "selection": label,
+                            "prob_pct": round(cal_prob * 100.0, 1),
+                            "model_pct": round(prob * 100.0, 1),
+                            "sharp_pct": sharp_pct,
+                            "fair_odds": round(1.0 / max(0.01, cal_prob), 2),
+                            "odds": mkt_od or round(1.0 / max(0.01, cal_prob), 2),
+                            "has_market_odds": mkt_od is not None,
+                            "xg": f"{mk['xg_home']:.2f} - {mk['xg_away']:.2f}",
+                            "confidence": p["confidence"],
+                            "_score": sc,
+                        }
+                if best_opt is not None:
+                    by_market[mkt_name].append(best_opt)
 
-            if best_leg is not None:
-                safe_legs.append(best_leg)
+        for mkt_name in by_market:
+            by_market[mkt_name].sort(key=lambda x: x["_score"], reverse=True)
+            for item in by_market[mkt_name]:
+                item.pop("_score", None)
+            by_market[mkt_name] = by_market[mkt_name][:20]
+
+        # Build balanced multi-market "safe_legs" list (1 pick per fixture, cycling all 5 markets)
+        safe_legs: List[Dict[str, Any]] = []
+        used_fixtures: set[str] = set()
+        market_order = ["1X2", "Over/Under", "GG / NG", "Handicap", "Double Chance"]
+        idxs = {m: 0 for m in market_order}
+        while len(safe_legs) < 30:
+            added_any = False
+            for mkt_name in market_order:
+                lst = by_market[mkt_name]
+                while idxs[mkt_name] < len(lst) and lst[idxs[mkt_name]]["fixture_id"] in used_fixtures:
+                    idxs[mkt_name] += 1
+                if idxs[mkt_name] < len(lst):
+                    pick = lst[idxs[mkt_name]]
+                    idxs[mkt_name] += 1
+                    used_fixtures.add(pick["fixture_id"])
+                    safe_legs.append(pick)
+                    added_any = True
+                    if len(safe_legs) >= 30:
+                        break
+            if not added_any:
+                break
 
         singles.sort(key=lambda x: x["score"], reverse=True)
-        safe_legs.sort(key=lambda x: x["_score"], reverse=True)
-        for leg in safe_legs:
-            leg.pop("_score", None)
 
         def _build_ticket(title: str, subtitle: str, legs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             if not legs:
@@ -1725,34 +1791,50 @@ class PitchIQEngine:
                 ],
             }
 
+        # Build diverse tickets: Safe Banker (DC/O1.5/+1.5), Mixed 3-Market, and 4-Leg Multi-Market
+        banker_pool = sorted(
+            by_market["Double Chance"] + [x for x in by_market["Over/Under"] if x["code"] in ("O1.5", "U3.5")],
+            key=lambda x: x["prob_pct"],
+            reverse=True,
+        )
+        banker_legs: List[Dict[str, Any]] = []
+        b_seen = set()
+        for lg in banker_pool:
+            if lg["fixture_id"] not in b_seen:
+                b_seen.add(lg["fixture_id"])
+                banker_legs.append(lg)
+            if len(banker_legs) == 2:
+                break
+
         tickets = []
-        if len(safe_legs) >= 2:
+        if len(banker_legs) >= 2:
             t2 = _build_ticket(
-                "2-Leg Banker",
-                "Highest calibrated win probability across independent fixtures",
-                safe_legs[:2],
+                "2-Game Safe Slip",
+                "High-probability Double Chance & Over/Under banker legs",
+                banker_legs,
             )
             if t2:
                 tickets.append(t2)
         if len(safe_legs) >= 3:
             t3 = _build_ticket(
-                "3-Leg Balanced",
-                "Controlled variance builder — verify SportyBet combined odds beat break-even",
+                "3-Game Mixed Slip",
+                "Combines 1X2, Over/Under, and GG / NG across different matches",
                 safe_legs[:3],
             )
             if t3:
                 tickets.append(t3)
         if len(safe_legs) >= 4:
             t4 = _build_ticket(
-                "4-Leg Matchday",
-                "Max 4 legs recommended to avoid exponential accumulator variance",
+                "4-Game Multi-Market Slip",
+                "Diverse picks across 1X2, Over/Under, GG/NG, and Handicap",
                 safe_legs[:4],
             )
             if t4:
                 tickets.append(t4)
 
         return {
-            "singles": singles[:20],
-            "safe_legs": safe_legs[:25],
+            "singles": singles[:25],
+            "safe_legs": safe_legs,
+            "by_market": by_market,
             "suggested_tickets": tickets,
         }

@@ -144,7 +144,7 @@ def api_bootstrap() -> Dict[str, Any]:
 def api_live() -> Dict[str, Any]:
     with engine_lock:
         known = {code: m.teams for code, m in engine.models.items()}
-    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=7)
+    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=14)
     with open(download_data.ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
         json.dump(espn_data["active"], f, indent=2)
     added = espn_sync.ingest_finished_matches(espn_data["finished"])
@@ -329,7 +329,7 @@ def api_refresh() -> Dict[str, Any]:
             updated += 1
     with engine_lock:
         known = {code: m.teams for code, m in engine.models.items()}
-    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=7)
+    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=14)
     with open(download_data.ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
         json.dump(espn_data["active"], f, indent=2)
     added = espn_sync.ingest_finished_matches(espn_data["finished"])

@@ -148,6 +148,15 @@ class EngineMathTests(unittest.TestCase):
         self.assertFalse(grade_pick("1X", 0, 2))
         self.assertTrue(grade_pick("O1.5", 2, 0))
         self.assertIsNone(grade_pick("DNB_H", 1, 1))
+        self.assertTrue(grade_pick("GG", 1, 2))
+        self.assertTrue(grade_pick("NG", 2, 0))
+        self.assertTrue(grade_pick("H-1.5", 3, 1))
+        self.assertFalse(grade_pick("H-1.5", 2, 1))
+        self.assertTrue(grade_pick("A+1.5", 2, 1))
+
+        mk = compute_markets(2.1, 0.7)
+        self.assertIn("handicap", mk)
+        self.assertAlmostEqual(mk["handicap"]["H-1.5"]["prob"] + mk["handicap"]["A+1.5"]["prob"], 1.0, places=2)
 
     def test_news_matching_and_rule_based_insight(self):
         pool = {
@@ -194,6 +203,10 @@ class ServerIntegrationTests(unittest.TestCase):
 
         r_sb = self.client.get("/api/sportybet")
         self.assertEqual(r_sb.status_code, 200)
+        sb = r_sb.json()
+        self.assertIn("by_market", sb)
+        for mkt in ("1X2", "Double Chance", "Over/Under", "GG / NG", "Handicap"):
+            self.assertIn(mkt, sb["by_market"])
         self.assertEqual(self.client.get("/terms.html").status_code, 200)
         self.assertEqual(self.client.get("/privacy.html").status_code, 200)
 

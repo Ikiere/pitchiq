@@ -257,7 +257,7 @@ def _fetch_scoreboard(league_code: str, slug: str, date_str: str) -> List[Dict[s
 def fetch_espn_window(
     known_teams_by_league: Optional[Dict[str, List[str]]] = None,
     days_back: int = 2,
-    days_ahead: int = 7,
+    days_ahead: int = 14,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     Fetch live, upcoming, and recently completed matches across all 12 leagues from ESPN.

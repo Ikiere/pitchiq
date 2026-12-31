@@ -18,7 +18,7 @@ const state = {
   currentTab: "upcoming",
   statsSubtab: "results",
   timeFilter: "all",
-  picksMode: "safe_legs",
+  picksMode: "all",
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
 };
 
@@ -82,12 +82,7 @@ function formatMatchDate(dateStr, timeStr) {
   return timeStr ? `${dayLabel} · ${timeStr}` : dayLabel;
 }
 
-function plainPickLabel(market, label, home, away) {
-  if (market === "Over/Under" && label.includes("1.5")) return "At least 2 goals in match";
-  if (market === "Over/Under" && label.includes("3.5")) return "Under 4 goals in match";
-  if (market === "Double Chance" && label.includes("(1X)")) return `${home} Win or Draw`;
-  if (market === "Double Chance" && label.includes("(X2)")) return `${away} Win or Draw`;
-  if (market === "Draw No Bet") return `${label.replace(" (DNB)", "")} (Draw = Money Back)`;
+function plainPickLabel(market, label) {
   return label;
 }
 
@@ -104,10 +99,14 @@ function gradePick(code, hg, ag) {
   if (code === "O2.5") return tot >= 3;
   if (code === "U2.5") return tot <= 2;
   if (code === "U3.5") return tot <= 3;
-  if (code === "Yes") return hg > 0 && ag > 0;
-  if (code === "No") return hg === 0 || ag === 0;
-  if (code === "DNB_H") return hg === ag ? null : hg > ag;
-  if (code === "DNB_A") return hg === ag ? null : ag > hg;
+  if (code === "Yes" || code === "GG") return hg > 0 && ag > 0;
+  if (code === "No" || code === "NG") return hg === 0 || ag === 0;
+  if (code === "DNB_H" || code === "H0") return hg === ag ? null : hg > ag;
+  if (code === "DNB_A" || code === "A0") return hg === ag ? null : ag > hg;
+  if (code === "H-1.5") return (hg - ag) >= 2;
+  if (code === "A+1.5") return (hg - ag) <= 1;
+  if (code === "A-1.5") return (ag - hg) >= 2;
+  if (code === "H+1.5") return (ag - hg) <= 1;
   return null;
 }
 
@@ -156,6 +155,7 @@ function initAgeGate() {
   };
 
   scrollBox.addEventListener("scroll", checkScrollCompletion);
+  window.addEventListener("resize", checkScrollCompletion);
   check.addEventListener("change", updateControls);
 
   btnConfirm.addEventListener("click", () => {
@@ -320,9 +320,13 @@ function renderAll() {
 }
 
 function bindEvents() {
-  $$(".nav-tab").forEach((btn) => {
+  $$(".nav-tab, .m-nav-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+
+  if ($("#mobile-open-slip")) {
+    $("#mobile-open-slip").addEventListener("click", () => { $("#slip-drawer").hidden = false; });
+  }
 
   $$("#stats-subtabs .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchStatsSubtab(btn.dataset.subtab));
@@ -381,7 +385,9 @@ function bindEvents() {
 async function switchTab(tab) {
   state.currentTab = tab;
   $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $$(".m-nav-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+  window.scrollTo({ top: 0, behavior: "smooth" });
 
   if (tab === "predictor" && !$("#pred-home").options.length) {
     await loadPredictorTeams($("#pred-league").value || "E0");
@@ -459,20 +465,36 @@ function renderMatches() {
   const league = $("#filter-league").value;
   const q = ($("#search-team").value || "").trim().toLowerCase();
   const today = localIsoDate(0);
+  const tomorrow = localIsoDate(1);
 
-  const matchesFilter = (m) => {
+  const baseMatches = state.upcoming.filter((m) => {
     if (league !== "ALL" && m.league !== league) return false;
     if (q) {
       const hay = `${m.home} ${m.away} ${m.league_name} ${m.league}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
+    return true;
+  });
+
+  const liveAll = baseMatches.filter((m) => m.status === "in");
+  const todayAll = baseMatches.filter((m) => m.status === "in" || m.date === today);
+  const tomorrowAll = baseMatches.filter((m) => m.date === tomorrow);
+  const futureAll = baseMatches.filter((m) => m.date >= today);
+
+  if ($("#cnt-all")) $("#cnt-all").textContent = baseMatches.length;
+  if ($("#cnt-live")) $("#cnt-live").textContent = liveAll.length;
+  if ($("#cnt-today")) $("#cnt-today").textContent = todayAll.length;
+  if ($("#cnt-tomorrow")) $("#cnt-tomorrow").textContent = tomorrowAll.length;
+  if ($("#cnt-future")) $("#cnt-future").textContent = futureAll.length;
+
+  const filtered = baseMatches.filter((m) => {
     if (state.timeFilter === "live") return m.status === "in";
     if (state.timeFilter === "today") return m.status === "in" || m.date === today;
-    if (state.timeFilter === "week") return m.date >= today;
+    if (state.timeFilter === "tomorrow") return m.date === tomorrow;
+    if (state.timeFilter === "future") return m.date >= today;
     return true;
-  };
+  });
 
-  const filtered = state.upcoming.filter(matchesFilter);
   const liveGames = filtered.filter((m) => m.status === "in");
   const preGames = filtered.filter((m) => m.status !== "in");
 
@@ -488,15 +510,21 @@ function renderMatches() {
   }
 
   const targetList = state.timeFilter === "live" ? liveGames : preGames;
-  $("#upcoming-heading").querySelector("h2").textContent = state.timeFilter === "live" ? "Live Matches" : "Upcoming Matches";
+  $("#upcoming-heading").querySelector("h2").textContent = state.timeFilter === "live" ? "Playing Right Now" : "Present & Upcoming Matches";
   $("#upcoming-subtitle").textContent = `${targetList.length} match${targetList.length === 1 ? "" : "es"} shown`;
 
   const grid = $("#upcoming-grid");
   if (!targetList.length) {
+    const nextMatch = state.upcoming.find((m) => m.date >= today);
+    const nextHint = nextMatch
+      ? ` Next scheduled kickoff: <strong>${esc(formatMatchDate(nextMatch.date, nextMatch.time))}</strong>.`
+      : "";
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${
       state.timeFilter === "live"
-        ? "No games are playing live right now. Switch to <strong>All Active</strong> to see upcoming games."
-        : "No upcoming matches match your search. Click <strong>Check Live Games</strong> or clear filters."
+        ? `No matches are currently live in these 12 leagues.${nextHint} Switch to <strong>All</strong> to browse upcoming games.`
+        : state.timeFilter === "today"
+          ? `No matches are scheduled for today across these 12 leagues.${nextHint} Switch to <strong>All</strong> or <strong>Tomorrow</strong>.`
+          : "No upcoming matches match your search. Click <strong>Check Live</strong> or clear filters."
     }</div>`;
     return;
   }
@@ -568,10 +596,18 @@ function matchCardHTML(m) {
   const pH = mk["1x2"].H;
   const pD = mk["1x2"].D;
   const pA = mk["1x2"].A;
+  const dc = mk.double_chance;
+  const bestDc = dc["1X"].prob >= dc.X2.prob ? ["1X", dc["1X"].pct] : ["X2", dc.X2.pct];
+  const ou25 = mk.over_under["2.5"];
+  const bestOu = ou25.over.prob >= ou25.under.prob ? ["O2.5", ou25.over.pct] : ["U2.5", ou25.under.pct];
+  const btts = mk.btts;
+  const bestGg = btts.yes.prob >= btts.no.prob ? ["GG", btts.yes.pct] : ["NG", btts.no.pct];
+  const top1x2 = pH.prob >= pA.prob ? (pH.prob >= pD.prob ? ["1", pH.pct] : ["X", pD.pct]) : (pA.prob >= pD.prob ? ["2", pA.pct] : ["X", pD.pct]);
+
   const isLive = m.status === "in";
   const confLabel = m.confidence.label === "High" ? "Strong Pick" : (m.confidence.label === "Medium" ? "Good Pick" : "Close Game");
   const confCls = `conf-${m.confidence.label.toLowerCase()}`;
-  const friendlyPick = plainPickLabel(m.best_pick.market, m.best_pick.label, m.home, m.away);
+  const friendlyPick = plainPickLabel(m.best_pick.market, m.best_pick.label);
 
   const topRight = isLive
     ? `<span class="live-pill"><span class="dot-live" aria-hidden="true"></span>LIVE ${esc(m.clock || m.status_detail || "")}</span>`
@@ -601,21 +637,28 @@ function matchCardHTML(m) {
       </div>
 
       <div class="chance-wrap">
-        <div class="prob-bar" aria-label="Win chances">
+        <div class="prob-bar" aria-label="1X2 chances">
           <div class="prob-seg-h" style="width:${pH.pct}%"></div>
           <div class="prob-seg-d" style="width:${pD.pct}%"></div>
           <div class="prob-seg-a" style="width:${pA.pct}%"></div>
         </div>
         <div class="chance-labels">
-          <span>${esc(m.home)} ${pH.pct}%</span>
-          <span>Draw ${pD.pct}%</span>
-          <span>${esc(m.away)} ${pA.pct}%</span>
+          <span>1: ${pH.pct}%</span>
+          <span>X: ${pD.pct}%</span>
+          <span>2: ${pA.pct}%</span>
         </div>
+      </div>
+
+      <div class="card-market-pills">
+        <div class="cm-pill"><span class="cm-pill-label">1X2</span><span class="cm-pill-val">${top1x2[0]} (${top1x2[1]}%)</span></div>
+        <div class="cm-pill"><span class="cm-pill-label">Double Ch.</span><span class="cm-pill-val">${bestDc[0]} (${bestDc[1]}%)</span></div>
+        <div class="cm-pill"><span class="cm-pill-label">Over/Under</span><span class="cm-pill-val">${bestOu[0]} (${bestOu[1]}%)</span></div>
+        <div class="cm-pill"><span class="cm-pill-label">GG / NG</span><span class="cm-pill-val">${bestGg[0]} (${bestGg[1]}%)</span></div>
       </div>
 
       <div class="pick-strip">
         <div>
-          <div class="pick-sub">Recommended Pick</div>
+          <div class="pick-sub">${esc(m.best_pick.market)} Pick</div>
           <div class="pick-title">${esc(friendlyPick)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
@@ -628,7 +671,7 @@ function matchCardHTML(m) {
       ${m.ai && m.ai.summary ? `<p class="ai-note">${esc(m.ai.summary)}</p>` : ""}
 
       <div class="card-actions">
-        <button class="btn-mini" data-open-match="${esc(m.id)}">Full Stats &amp; Odds</button>
+        <button class="btn-mini" data-open-match="${esc(m.id)}">Full Analysis &amp; Handicap</button>
         <button class="btn-mini" data-quick-slip="${esc(m.id)}">+ Add to Slip</button>
       </div>
     </article>
@@ -744,22 +787,32 @@ function formatPickVerdict(prob, odds, sharpProb) {
 }
 
 function renderPicks() {
+  const sb = state.sportybet || {};
   let list = [];
-  if (state.picksMode === "safe_legs") {
-    list = (state.sportybet && state.sportybet.safe_legs) || [];
-  } else {
-    const sbSingles = (state.sportybet && state.sportybet.singles) || [];
+  if (state.picksMode === "value") {
+    const sbSingles = sb.singles || [];
     list = sbSingles.length ? sbSingles : (state.picks.value_picks || []);
+  } else if (state.picksMode === "all") {
+    list = sb.safe_legs || [];
+  } else if (sb.by_market && sb.by_market[state.picksMode]) {
+    list = sb.by_market[state.picksMode];
+  } else {
+    list = (sb.safe_legs || []).filter((p) => p.market === state.picksMode);
   }
 
   const tbody = $("#picks-tbody");
+  const mobileWrap = $("#picks-mobile-list");
+
   if (!list || !list.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center; padding:28px;">No upcoming picks available in this view right now. Click <strong>Check Live Games</strong> to update.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center; padding:28px;">No picks found for <strong>${esc(state.picksMode)}</strong> right now. Try <strong>All Markets</strong> or click <strong>Check Live</strong>.</td></tr>`;
+    if (mobileWrap) {
+      mobileWrap.innerHTML = `<div class="empty-state">No picks found for <strong>${esc(state.picksMode)}</strong> right now.</div>`;
+    }
     return;
   }
 
   tbody.innerHTML = list.map((p, idx) => {
-    const selLabel = plainPickLabel(p.market, p.selection || p.label, p.home, p.away);
+    const selLabel = p.selection || p.label;
     const prob = (p.prob_pct || 0) / 100;
     const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
     const initOdds = (p.has_market_odds === false) ? "" : (p.odds ? Number(p.odds).toFixed(2) : "");
@@ -780,11 +833,12 @@ function renderPicks() {
             <span>${esc(p.away)}</span>
           </div>
         </td>
+        <td><span class="mkt-tag">${esc(p.market)}</span></td>
         <td><strong>${esc(selLabel)}</strong></td>
         <td class="num tabular"><strong>${p.prob_pct}%</strong></td>
         <td class="num tabular">${p.fair_odds}</td>
         <td class="num">
-          <input type="number" step="0.01" min="1.01" placeholder="e.g. 1.45" value="${initOdds}" class="sb-odds-inline" data-pick-odds="${idx}" aria-label="SportyBet odds for ${esc(selLabel)}" />
+          <input type="number" step="0.01" min="1.01" placeholder="e.g. 1.65" value="${initOdds}" class="sb-odds-inline" data-pick-odds="${idx}" aria-label="SportyBet odds for ${esc(selLabel)}" />
         </td>
         <td class="num" data-pick-verdict="${idx}">${evHTML}</td>
         <td class="num">
@@ -794,29 +848,79 @@ function renderPicks() {
     `;
   }).join("");
 
-  tbody.querySelectorAll("[data-pick-odds]").forEach((inp) => {
-    inp.addEventListener("input", () => {
-      const idx = Number(inp.dataset.pickOdds);
-      const p = list[idx];
-      const od = parseFloat(inp.value);
-      const cell = tbody.querySelector(`[data-pick-verdict="${idx}"]`);
+  if (mobileWrap) {
+    mobileWrap.innerHTML = list.map((p, idx) => {
+      const selLabel = p.selection || p.label;
+      const prob = (p.prob_pct || 0) / 100;
       const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
-      cell.innerHTML = formatPickVerdict((p.prob_pct || 0) / 100, od, sharpProb);
-    });
-  });
+      const initOdds = (p.has_market_odds === false) ? "" : (p.odds ? Number(p.odds).toFixed(2) : "");
+      const evHTML = initOdds ? formatPickVerdict(prob, Number(initOdds), sharpProb) : `<span class="muted small">Enter odds</span>`;
 
-  tbody.querySelectorAll("[data-add-pick]").forEach((btn) => {
+      return `
+        <article class="pick-mobile-card">
+          <div class="pick-mobile-top">
+            <span>${esc(p.league_name)} · ${esc(formatMatchDate(p.date, p.time))}</span>
+            <span class="mkt-tag">${esc(p.market)}</span>
+          </div>
+          <div class="team-inline">
+            ${teamBadgeHTML(p.league, p.home, null, 20)}
+            <strong>${esc(p.home)}</strong>
+            <span class="muted">vs</span>
+            ${teamBadgeHTML(p.league, p.away, null, 20)}
+            <strong>${esc(p.away)}</strong>
+          </div>
+          <div class="pick-mobile-pick">
+            <div>
+              <div class="pick-sub">Recommended Pick</div>
+              <div class="pick-title">${esc(selLabel)}</div>
+            </div>
+            <div style="text-align:right;">
+              <div class="pick-pct">${p.prob_pct}%</div>
+              <div class="small muted tabular">Fair ${p.fair_odds}</div>
+            </div>
+          </div>
+          <div class="pick-mobile-controls">
+            <input type="number" step="0.01" min="1.01" placeholder="SportyBet odds" value="${initOdds}" class="sb-odds-inline" style="width:100%; text-align:left;" data-m-pick-odds="${idx}" aria-label="SportyBet odds for ${esc(selLabel)}" />
+            <div data-m-pick-verdict="${idx}">${evHTML}</div>
+            <button class="btn-mini" data-add-pick="${idx}">+ Slip</button>
+          </div>
+        </article>
+      `;
+    }).join("");
+  }
+
+  const wireOddsInput = (inp, verdictAttr) => {
+    const idx = Number(inp.dataset.pickOdds ?? inp.dataset.mPickOdds);
+    const p = list[idx];
+    const od = parseFloat(inp.value);
+    const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
+    const html = formatPickVerdict((p.prob_pct || 0) / 100, od, sharpProb);
+    const cell = document.querySelector(`[${verdictAttr}="${idx}"]`);
+    if (cell) cell.innerHTML = html;
+  };
+
+  tbody.querySelectorAll("[data-pick-odds]").forEach((inp) => {
+    inp.addEventListener("input", () => wireOddsInput(inp, "data-pick-verdict"));
+  });
+  if (mobileWrap) {
+    mobileWrap.querySelectorAll("[data-m-pick-odds]").forEach((inp) => {
+      inp.addEventListener("input", () => wireOddsInput(inp, "data-m-pick-verdict"));
+    });
+  }
+
+  $$("#view-picks [data-add-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.addPick);
       const p = list[idx];
-      const inp = tbody.querySelector(`[data-pick-odds="${idx}"]`);
-      const od = parseFloat(inp?.value) || p.odds || p.fair_odds;
+      const dInp = tbody.querySelector(`[data-pick-odds="${idx}"]`);
+      const mInp = mobileWrap ? mobileWrap.querySelector(`[data-m-pick-odds="${idx}"]`) : null;
+      const od = parseFloat(mInp?.value) || parseFloat(dInp?.value) || p.odds || p.fair_odds;
       addToSlip({
         fixture_id: p.fixture_id,
         match: `${p.home} vs ${p.away}`,
         league: p.league_name,
         market: p.market,
-        selection: plainPickLabel(p.market, p.selection || p.label, p.home, p.away),
+        selection: p.selection || p.label,
         prob_pct: p.prob_pct,
         fair_odds: p.fair_odds,
         odds: od,
@@ -839,18 +943,28 @@ function buildDetailHTML(p, containerId) {
   const sp = p.sharp_probs || {};
   const maxMat = Math.max(...mk.score_matrix.flat());
 
+  const hc = mk.handicap || {};
   const marketRows = [
-    { market: "Winner", label: `${p.home} Win`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
-    { market: "Winner", label: `Draw`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
-    { market: "Winner", label: `${p.away} Win`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
-    { market: "Safe Double Chance", label: `${p.home} Win or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
-    { market: "Safe Double Chance", label: `${p.away} Win or Draw (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
-    { market: "Goals", label: "At least 2 goals (Over 1.5)", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
-    { market: "Goals", label: "3+ goals (Over 2.5)", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
-    { market: "Goals", label: "2 goals or less (Under 2.5)", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
-    { market: "Both Score", label: "Both Teams Score: Yes", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
-    { market: "Draw = Money Back", label: `${p.home} (Draw No Bet)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
-    { market: "Draw = Money Back", label: `${p.away} (Draw No Bet)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
+    { market: "1X2", label: `${p.home} Win (1)`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
+    { market: "1X2", label: `Draw (X)`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
+    { market: "1X2", label: `${p.away} Win (2)`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
+    { market: "Double Chance", label: `${p.home} or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
+    { market: "Double Chance", label: `Draw or ${p.away} (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
+    { market: "Double Chance", label: `${p.home} or ${p.away} (12)`, prob: mk.double_chance["12"].prob, pct: mk.double_chance["12"].pct, fair: mk.double_chance["12"].fair_odds, sharp: sp["12"] ? sp["12"] / 100 : null, odds: "" },
+    { market: "Over/Under", label: "Over 1.5 Goals", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
+    { market: "Over/Under", label: "Over 2.5 Goals", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
+    { market: "Over/Under", label: "Under 2.5 Goals", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
+    { market: "Over/Under", label: "Under 3.5 Goals", prob: mk.over_under["3.5"].under.prob, pct: mk.over_under["3.5"].under.pct, fair: mk.over_under["3.5"].under.fair_odds, sharp: null, odds: "" },
+    { market: "GG / NG", label: "GG (Both Teams Score)", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
+    { market: "GG / NG", label: "NG (Clean Sheet / No GG)", prob: mk.btts.no.prob, pct: mk.btts.no.pct, fair: mk.btts.no.fair_odds, sharp: null, odds: "" },
+    { market: "Handicap", label: `${p.home} (0 Handicap / DNB)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
+    { market: "Handicap", label: `${p.away} (0 Handicap / DNB)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
+    ...(hc["H-1.5"] ? [
+      { market: "Handicap", label: `${p.home} -1.5 Handicap`, prob: hc["H-1.5"].prob, pct: hc["H-1.5"].pct, fair: hc["H-1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", label: `${p.away} +1.5 Handicap`, prob: hc["A+1.5"].prob, pct: hc["A+1.5"].pct, fair: hc["A+1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", label: `${p.home} +1.5 Handicap`, prob: hc["H+1.5"].prob, pct: hc["H+1.5"].pct, fair: hc["H+1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", label: `${p.away} -1.5 Handicap`, prob: hc["A-1.5"].prob, pct: hc["A-1.5"].pct, fair: hc["A-1.5"].fair_odds, sharp: null, odds: "" },
+    ] : []),
   ];
 
   const rowsHTML = marketRows.map((r, i) => {
@@ -1058,7 +1172,7 @@ function buildPredictionFromRatings(league, home, away, odds = null) {
     }
     mat.push(row);
   }
-  let pH = 0, pD = 0, pA = 0, pBtts = 0;
+  let pH = 0, pD = 0, pA = 0, pBtts = 0, pHMinus15 = 0, pAMinus15 = 0;
   const ou = { "0.5": 0, "1.5": 0, "2.5": 0, "3.5": 0, "4.5": 0 };
   const scores = [];
   for (let i = 0; i <= maxG; i++) {
@@ -1068,6 +1182,8 @@ function buildPredictionFromRatings(league, home, away, odds = null) {
       if (i > j) pH += p;
       else if (i === j) pD += p;
       else pA += p;
+      if (i - j >= 2) pHMinus15 += p;
+      if (j - i >= 2) pAMinus15 += p;
       if (i > 0 && j > 0) pBtts += p;
       const tot = i + j;
       for (const line of Object.keys(ou)) {
@@ -1091,6 +1207,14 @@ function buildPredictionFromRatings(league, home, away, odds = null) {
     double_chance: { "1X": entry(pH + pD), X2: entry(pD + pA), "12": entry(pH + pA) },
     btts: { yes: entry(pBtts), no: entry(1 - pBtts) },
     dnb: { H: entry(pDnbH), A: entry(pDnbA) },
+    handicap: {
+      "H-1.5": entry(pHMinus15),
+      "A+1.5": entry(1 - pHMinus15),
+      "A-1.5": entry(pAMinus15),
+      "H+1.5": entry(1 - pAMinus15),
+      H0: entry(pDnbH),
+      A0: entry(pDnbA),
+    },
     over_under: Object.fromEntries(Object.entries(ou).map(([ln, p]) => [ln, { over: entry(p), under: entry(1 - p) }])),
     top_scores: scores.slice(0, 6),
     score_matrix: mat.slice(0, 6).map((r) => r.slice(0, 6).map((v) => Number(v.toFixed(4)))),
@@ -1225,7 +1349,13 @@ function americanToDecimalJS(val) {
 }
 
 function rebuildDerivedPicks() {
-  const safeLegs = [];
+  const byMarket = {
+    "1X2": [],
+    "Double Chance": [],
+    "Over/Under": [],
+    "GG / NG": [],
+    Handicap: [],
+  };
   const singles = [];
   const preds = state.upcoming;
 
@@ -1233,6 +1363,7 @@ function rebuildDerivedPicks() {
     if (p.status === "post") return;
     const mk = p.markets;
     const mo = p.market_odds || {};
+    const hc = mk.handicap || {};
     (p.value_bets || []).forEach((vb) => {
       singles.push({
         fixture_id: p.id, date: p.date, time: p.time,
@@ -1242,36 +1373,84 @@ function rebuildDerivedPicks() {
       });
     });
 
-    const cands = [
-      ["Double Chance", "1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null],
-      ["Double Chance", "X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null],
-      ["Over/Under", "O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null],
-      ["Over/Under", "U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null],
-      ["1X2", "H", `${p.home} Win`, mk["1x2"].H.prob, mo.H || null],
-      ["1X2", "A", `${p.away} Win`, mk["1x2"].A.prob, mo.A || null],
-    ];
-    let best = null;
-    cands.forEach(([mkt, code, sel, prob, mktOd]) => {
-      if (prob >= 0.70 && (!best || prob > best.prob)) {
-        best = { mkt, code, sel, prob, mktOd };
+    const marketDefs = {
+      "1X2": [
+        ["H", `${p.home} Win (1)`, mk["1x2"].H.prob, mo.H || null, 0.52],
+        ["A", `${p.away} Win (2)`, mk["1x2"].A.prob, mo.A || null, 0.52],
+      ],
+      "Double Chance": [
+        ["1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null, 0.72],
+        ["X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null, 0.72],
+      ],
+      "Over/Under": [
+        ["O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null, 0.72],
+        ["O2.5", "Over 2.5 Goals", mk.over_under["2.5"].over.prob, mo.O25 || null, 0.56],
+        ["U2.5", "Under 2.5 Goals", mk.over_under["2.5"].under.prob, mo.U25 || null, 0.56],
+        ["U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null, 0.72],
+      ],
+      "GG / NG": [
+        ["GG", "GG (Both Teams Score)", mk.btts.yes.prob, null, 0.56],
+        ["NG", "NG (Clean Sheet / No GG)", mk.btts.no.prob, null, 0.56],
+      ],
+      Handicap: [
+        ["H-1.5", `${p.home} -1.5 Handicap`, (hc["H-1.5"] || {}).prob || 0, null, 0.46],
+        ["A+1.5", `${p.away} +1.5 Handicap`, (hc["A+1.5"] || {}).prob || 0, null, 0.72],
+        ["A-1.5", `${p.away} -1.5 Handicap`, (hc["A-1.5"] || {}).prob || 0, null, 0.46],
+        ["H+1.5", `${p.home} +1.5 Handicap`, (hc["H+1.5"] || {}).prob || 0, null, 0.72],
+        ["H0", `${p.home} (0 Handicap / DNB)`, mk.dnb.H.prob, null, 0.65],
+        ["A0", `${p.away} (0 Handicap / DNB)`, mk.dnb.A.prob, null, 0.65],
+      ],
+    };
+
+    Object.entries(marketDefs).forEach(([mktName, opts]) => {
+      let best = null;
+      opts.forEach(([code, sel, prob, mktOd, minP]) => {
+        if (prob >= minP && (!best || prob > best.prob)) {
+          best = { code, sel, prob, mktOd };
+        }
+      });
+      if (best) {
+        byMarket[mktName].push({
+          fixture_id: p.id, date: p.date, time: p.time,
+          league: p.league, league_name: p.league_name, home: p.home, away: p.away,
+          match: `${p.home} vs ${p.away}`,
+          market: mktName, code: best.code, selection: best.sel,
+          prob_pct: Number((best.prob * 100).toFixed(1)),
+          fair_odds: Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
+          odds: best.mktOd || Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
+          has_market_odds: best.mktOd !== null,
+        });
       }
     });
-    if (best) {
-      safeLegs.push({
-        fixture_id: p.id, date: p.date, time: p.time,
-        league: p.league, league_name: p.league_name, home: p.home, away: p.away,
-        match: `${p.home} vs ${p.away}`,
-        market: best.mkt, code: best.code, selection: best.sel,
-        prob_pct: Number((best.prob * 100).toFixed(1)),
-        fair_odds: Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
-        odds: best.mktOd || Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
-        has_market_odds: best.mktOd !== null,
-      });
-    }
   });
 
+  Object.keys(byMarket).forEach((m) => {
+    byMarket[m].sort((a, b) => b.prob_pct - a.prob_pct);
+    byMarket[m] = byMarket[m].slice(0, 20);
+  });
+
+  const safeLegs = [];
+  const usedFixtures = new Set();
+  const order = ["1X2", "Over/Under", "GG / NG", "Handicap", "Double Chance"];
+  const idxs = Object.fromEntries(order.map((m) => [m, 0]));
+  while (safeLegs.length < 30) {
+    let added = false;
+    for (const mkt of order) {
+      const lst = byMarket[mkt];
+      while (idxs[mkt] < lst.length && usedFixtures.has(lst[idxs[mkt]].fixture_id)) idxs[mkt] += 1;
+      if (idxs[mkt] < lst.length) {
+        const pick = lst[idxs[mkt]];
+        idxs[mkt] += 1;
+        usedFixtures.add(pick.fixture_id);
+        safeLegs.push(pick);
+        added = true;
+        if (safeLegs.length >= 30) break;
+      }
+    }
+    if (!added) break;
+  }
+
   singles.sort((a, b) => b.ev_pct - a.ev_pct);
-  safeLegs.sort((a, b) => b.prob_pct - a.prob_pct);
 
   const buildT = (title, legs) => {
     const combProb = legs.reduce((a, l) => a * (l.prob_pct / 100), 1);
@@ -1288,12 +1467,24 @@ function rebuildDerivedPicks() {
     };
   };
 
-  const tickets = [];
-  if (safeLegs.length >= 2) tickets.push(buildT("2-Game Safe Slip", safeLegs.slice(0, 2)));
-  if (safeLegs.length >= 3) tickets.push(buildT("3-Game Balanced Slip", safeLegs.slice(0, 3)));
-  if (safeLegs.length >= 4) tickets.push(buildT("4-Game Weekend Slip", safeLegs.slice(0, 4)));
+  const bankerPool = [...byMarket["Double Chance"], ...byMarket["Over/Under"].filter((x) => x.code === "O1.5" || x.code === "U3.5")]
+    .sort((a, b) => b.prob_pct - a.prob_pct);
+  const bankerLegs = [];
+  const bSeen = new Set();
+  for (const lg of bankerPool) {
+    if (!bSeen.has(lg.fixture_id)) {
+      bSeen.add(lg.fixture_id);
+      bankerLegs.push(lg);
+    }
+    if (bankerLegs.length === 2) break;
+  }
 
-  state.sportybet = { singles: singles.slice(0, 20), safe_legs: safeLegs.slice(0, 25), suggested_tickets: tickets };
+  const tickets = [];
+  if (bankerLegs.length >= 2) tickets.push(buildT("2-Game Safe Slip", bankerLegs));
+  if (safeLegs.length >= 3) tickets.push(buildT("3-Game Mixed Slip", safeLegs.slice(0, 3)));
+  if (safeLegs.length >= 4) tickets.push(buildT("4-Game Multi-Market Slip", safeLegs.slice(0, 4)));
+
+  state.sportybet = { singles: singles.slice(0, 25), safe_legs: safeLegs, by_market: byMarket, suggested_tickets: tickets };
 }
 
 async function syncLiveWithESPN(silent = false) {
@@ -1319,7 +1510,7 @@ async function syncLiveWithESPN(silent = false) {
     // Static / GitHub Pages mode: query ESPN CORS API directly from browser
     await ensureRatingsLoaded();
     const slugs = state.espnSlugs || {};
-    const dateParams = [-1, 0, 1, 2, 3, 4, 5].map((off) => localIsoDate(off).replace(/-/g, ""));
+    const dateParams = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((off) => localIsoDate(off).replace(/-/g, ""));
     const tasks = [];
     Object.entries(slugs).forEach(([code, slug]) => {
       dateParams.forEach((ds) => {
@@ -1519,10 +1710,10 @@ async function loadStandings(league) {
         <td class="muted tabular">${r.pos}</td>
         <td><div class="team-inline">${teamBadgeHTML(leagueCode, r.team, null, 20)}<strong>${esc(r.team)}</strong></div></td>
         <td class="num tabular">${r.p}</td>
-        <td class="num tabular">${r.w}</td>
-        <td class="num tabular">${r.d}</td>
-        <td class="num tabular">${r.l}</td>
-        <td class="num tabular">${r.gf}:${r.ga}</td>
+        <td class="num tabular hide-xs">${r.w}</td>
+        <td class="num tabular hide-xs">${r.d}</td>
+        <td class="num tabular hide-xs">${r.l}</td>
+        <td class="num tabular hide-xs">${r.gf}:${r.ga}</td>
         <td class="num tabular">${r.gd > 0 ? "+" : ""}${r.gd}</td>
         <td class="num tabular"><strong>${r.pts}</strong></td>
         <td><div class="form-strip">${formBadgesHTML(r.form)}</div></td>
@@ -1592,6 +1783,7 @@ function addToSlip(item) {
 
 function renderSlip() {
   $("#slip-count").textContent = state.slip.length;
+  if ($("#mobile-slip-count")) $("#mobile-slip-count").textContent = state.slip.length;
   const wrap = $("#slip-items");
   if (!state.slip.length) {
     wrap.innerHTML = `<div class="empty-state">Your slip is empty.<br/><span class="small">Click <strong>+ Add to Slip</strong> on any match or ready-made ticket.</span></div>`;
