@@ -3,6 +3,5 @@ __pycache__/
 *.py[cod]
 dist/
 data/*.csv
-data/backtest_cache.json
-data/slips.json
+data/*.json
 .DS_Store

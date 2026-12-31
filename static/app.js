@@ -1,19 +1,22 @@
-/* PitchIQ Frontend Controller */
+/* PitchIQ Frontend Controller — Simple UI + Live Match Lifecycle */
 
 const state = {
   staticMode: false,
   ratings: null,
+  espnSlugs: null,
+  teamAliases: null,
   overview: null,
   leagues: [],
   upcoming: [],
+  recentResults: [],
   picks: { value_picks: [], high_probability: [] },
   sportybet: { singles: [], safe_legs: [], suggested_tickets: [] },
   teams: {},
   tables: {},
   backtest: null,
-  slips: [],
   currentTab: "upcoming",
-  marketView: "1x2",
+  statsSubtab: "results",
+  timeFilter: "all",
   picksMode: "safe_legs",
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
 };
@@ -34,7 +37,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.remove("show"), 2400);
+  toast._t = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
 async function apiGet(url) {
@@ -53,7 +56,61 @@ async function apiSend(url, method, body) {
   return res.json();
 }
 
-/* ---------- Init ---------- */
+/* ---------- Date & Plain-Language Helpers ---------- */
+function localIsoDate(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatMatchDate(dateStr, timeStr) {
+  const today = localIsoDate(0);
+  const tomorrow = localIsoDate(1);
+  let dayLabel = dateStr;
+  if (dateStr === today) dayLabel = "Today";
+  else if (dateStr === tomorrow) dayLabel = "Tomorrow";
+  else {
+    const dt = new Date(`${dateStr}T12:00:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      dayLabel = dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    }
+  }
+  return timeStr ? `${dayLabel} · ${timeStr}` : dayLabel;
+}
+
+function plainPickLabel(market, label, home, away) {
+  if (market === "Over/Under" && label.includes("1.5")) return "At least 2 goals in match";
+  if (market === "Over/Under" && label.includes("3.5")) return "Under 4 goals in match";
+  if (market === "Double Chance" && label.includes("(1X)")) return `${home} Win or Draw`;
+  if (market === "Double Chance" && label.includes("(X2)")) return `${away} Win or Draw`;
+  if (market === "Draw No Bet") return `${label.replace(" (DNB)", "")} (Draw = Money Back)`;
+  return label;
+}
+
+function gradePick(code, hg, ag) {
+  if (hg === null || ag === null || hg === undefined || ag === undefined) return null;
+  const tot = hg + ag;
+  if (code === "H") return hg > ag;
+  if (code === "D") return hg === ag;
+  if (code === "A") return ag > hg;
+  if (code === "1X") return hg >= ag;
+  if (code === "X2") return ag >= hg;
+  if (code === "12") return hg !== ag;
+  if (code === "O1.5") return tot >= 2;
+  if (code === "O2.5") return tot >= 3;
+  if (code === "U2.5") return tot <= 2;
+  if (code === "U3.5") return tot <= 3;
+  if (code === "Yes") return hg > 0 && ag > 0;
+  if (code === "No") return hg === 0 || ag === 0;
+  if (code === "DNB_H") return hg === ag ? null : hg > ag;
+  if (code === "DNB_A") return hg === ag ? null : ag > hg;
+  return null;
+}
+
+/* ---------- Init & Bootstrap ---------- */
 async function loadBootstrapPayload(cacheBust = false) {
   try {
     const data = await apiGet("api/bootstrap");
@@ -76,46 +133,129 @@ async function init(cacheBust = false) {
     const boot = await loadBootstrapPayload(cacheBust);
     state.overview = boot.overview;
     state.leagues = boot.overview.leagues || [];
-    state.upcoming = boot.upcoming || [];
+    state.upcoming = filterOutStaleMatches(boot.upcoming || []);
+    state.recentResults = mergeStoredResults(boot.recent_results || []);
     state.picks = boot.picks || { value_picks: [], high_probability: [] };
     state.sportybet = boot.sportybet || { singles: [], safe_legs: [], suggested_tickets: [] };
     state.teams = boot.teams || {};
     state.tables = boot.tables || {};
     state.backtest = boot.backtest || null;
 
-    if (state.overview.last_updated && $("#brand-sub")) {
-      const modeTag = state.staticMode ? "Static Build" : "Live Server";
-      $("#brand-sub").textContent = `Dixon-Coles & Elo · ${modeTag} (${state.overview.last_updated})`;
+    if (!state.upcoming.length && state.staticMode) {
+      // Rebuild sportybet from active upcoming matches
+      rebuildDerivedPicks();
     }
 
-    renderOverviewKPIs();
-    populateLeagueSelectors();
-    renderUpcoming();
-    renderSportyBetTickets();
-    renderPicks();
+    renderAll();
+
+    // Immediately sync live games & new fixtures from ESPN, then auto-poll every 60s
+    syncLiveWithESPN(true);
+    if (!init._poller) {
+      init._poller = setInterval(() => syncLiveWithESPN(true), 60000);
+    }
   } catch (e) {
-    toast("Failed to load data from server");
+    toast("Could not load match data");
     console.error(e);
   }
 }
 
+function filterOutStaleMatches(list) {
+  const today = localIsoDate(0);
+  return (list || []).filter((m) => {
+    if (m.status === "post") return false;
+    if (m.status === "in") return true;
+    return (m.date || "") >= today;
+  });
+}
+
+function mergeStoredResults(serverResults) {
+  let local = [];
+  try {
+    local = JSON.parse(localStorage.getItem("pitchiq_recent_results") || "[]");
+  } catch (_) {
+    local = [];
+  }
+  const byKey = new Map();
+  [...serverResults, ...local].forEach((r) => {
+    const k = `${r.league}|${r.date}|${r.home}|${r.away}`;
+    byKey.set(k, r);
+  });
+  return Array.from(byKey.values())
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
+    .slice(0, 30);
+}
+
+function saveFinishedToLocalHistory(finishedItems) {
+  if (!finishedItems.length) return;
+  const existing = mergeStoredResults([]);
+  const byKey = new Map(existing.map((r) => [`${r.league}|${r.date}|${r.home}|${r.away}`, r]));
+  let added = 0;
+  finishedItems.forEach((item) => {
+    const k = `${item.league}|${item.date}|${item.home}|${item.away}`;
+    if (!byKey.has(k)) added += 1;
+    byKey.set(k, item);
+
+    // Also update in-memory team form so predictions immediately reuse finished matches
+    if (state.ratings && state.ratings[item.league]) {
+      const lg = state.ratings[item.league];
+      const ht = lg.teams[item.home];
+      const at = lg.teams[item.away];
+      if (ht && ht.form && ht.form.games) {
+        const already = ht.form.games.some((g) => g.date === item.date && g.opponent === item.away);
+        if (!already) {
+          const hRes = item.home_score > item.away_score ? "W" : (item.home_score === item.away_score ? "D" : "L");
+          ht.form.games.unshift({ date: item.date, opponent: item.away, venue: "H", score: `${item.home_score}-${item.away_score}`, result: hRes });
+          ht.form.games = ht.form.games.slice(0, 5);
+          ht.form.badges = ht.form.games.map((g) => g.result).reverse();
+        }
+      }
+      if (at && at.form && at.form.games) {
+        const already = at.form.games.some((g) => g.date === item.date && g.opponent === item.home);
+        if (!already) {
+          const aRes = item.away_score > item.home_score ? "W" : (item.away_score === item.home_score ? "D" : "L");
+          at.form.games.unshift({ date: item.date, opponent: item.home, venue: "A", score: `${item.away_score}-${item.home_score}`, result: aRes });
+          at.form.games = at.form.games.slice(0, 5);
+          at.form.badges = at.form.games.map((g) => g.result).reverse();
+        }
+      }
+    }
+  });
+  const merged = Array.from(byKey.values())
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`))
+    .slice(0, 30);
+  localStorage.setItem("pitchiq_recent_results", JSON.stringify(merged));
+  state.recentResults = merged;
+  return added;
+}
+
+function renderAll() {
+  renderHeaderStatus();
+  populateLeagueSelectors();
+  renderMatches();
+  renderRecentStrip();
+  renderSportyBetTickets();
+  renderPicks();
+  renderFullResults();
+}
+
 function bindEvents() {
-  // Navigation tabs
   $$(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // Market view toggle
-  $$("#market-toggle .seg-btn").forEach((btn) => {
+  $$("#stats-subtabs .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchStatsSubtab(btn.dataset.subtab));
+  });
+
+  $$("#time-filter .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $$("#market-toggle .seg-btn").forEach((b) => b.classList.remove("active"));
+      $$("#time-filter .seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      state.marketView = btn.dataset.market;
-      renderUpcoming();
+      state.timeFilter = btn.dataset.time;
+      renderMatches();
     });
   });
 
-  // Picks mode toggle
   $$("#picks-mode .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       $$("#picks-mode .seg-btn").forEach((b) => b.classList.remove("active"));
@@ -125,25 +265,18 @@ function bindEvents() {
     });
   });
 
-  // Upcoming filters
-  $("#filter-league").addEventListener("change", renderUpcoming);
-  $("#filter-value-only").addEventListener("change", renderUpcoming);
-  $("#search-team").addEventListener("input", renderUpcoming);
+  $("#filter-league").addEventListener("change", renderMatches);
+  $("#search-team").addEventListener("input", renderMatches);
 
-  // Predictor controls
   $("#pred-league").addEventListener("change", () => loadPredictorTeams($("#pred-league").value));
   $("#btn-run-predict").addEventListener("click", runCustomPrediction);
-
-  // Standings league selector
   $("#table-league").addEventListener("change", () => loadStandings($("#table-league").value));
 
-  // Modal close
   $("#btn-close-modal").addEventListener("click", closeModal);
   $("#match-modal").addEventListener("click", (e) => {
     if (e.target.id === "match-modal") closeModal();
   });
 
-  // Slip drawer
   $("#btn-open-slip").addEventListener("click", () => { $("#slip-drawer").hidden = false; });
   $("#btn-close-slip").addEventListener("click", () => { $("#slip-drawer").hidden = true; });
   $("#slip-stake").addEventListener("input", updateSlipTotals);
@@ -154,11 +287,8 @@ function bindEvents() {
     renderSlip();
   });
   $("#btn-save-slip").addEventListener("click", saveSlipToServer);
+  $("#btn-refresh").addEventListener("click", () => refreshData(false));
 
-  // Refresh button
-  $("#btn-refresh").addEventListener("click", refreshData);
-
-  // Escape key
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeModal();
@@ -175,90 +305,161 @@ async function switchTab(tab) {
   if (tab === "predictor" && !$("#pred-home").options.length) {
     await loadPredictorTeams($("#pred-league").value || "E0");
   }
-  if (tab === "tables" && !$("#standings-tbody").children.length) {
-    await loadStandings($("#table-league").value || "E0");
-  }
-  if (tab === "backtest" && !$("#bt-kpi-grid").children.length) {
-    await loadBacktest();
-  }
-  if (tab === "history") {
-    await loadSavedSlips();
+  if (tab === "stats") {
+    await loadStatsSubtabContent(state.statsSubtab);
   }
 }
 
-/* ---------- KPI & Selectors ---------- */
-function renderOverviewKPIs() {
-  const ov = state.overview;
-  const bh = ov.backtest_headline || {};
-  $("#kpi-upcoming").textContent = ov.upcoming_count;
-  $("#kpi-trained").textContent = ov.total_matches.toLocaleString();
-  if ($("#kpi-trained-sub")) {
-    $("#kpi-trained-sub").textContent = ov.history_span || "";
+async function switchStatsSubtab(subtab) {
+  state.statsSubtab = subtab;
+  $$("#stats-subtabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === subtab));
+  $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subview-${subtab}`));
+  await loadStatsSubtabContent(subtab);
+}
+
+async function loadStatsSubtabContent(subtab) {
+  if (subtab === "results") renderFullResults();
+  if (subtab === "slips") await loadSavedSlips();
+  if (subtab === "tables" && !$("#standings-tbody").children.length) {
+    await loadStandings($("#table-league").value || "E0");
   }
-  $("#kpi-value").textContent = ov.value_signals_count;
-  $("#kpi-dc").textContent = `${bh.acc_dc}%`;
-  $("#kpi-o25").textContent = `${bh.acc_o25}%`;
-  $("#kpi-btts").textContent = `${bh.acc_btts}%`;
+  if (subtab === "accuracy" && !$("#bt-kpi-grid").children.length) {
+    await loadBacktest();
+  }
+}
+
+/* ---------- Header & Selectors ---------- */
+function renderHeaderStatus() {
+  const ov = state.overview || {};
+  const bh = ov.backtest_headline || {};
+  const liveCount = state.upcoming.filter((m) => m.status === "in").length;
+  const upCount = state.upcoming.filter((m) => m.status !== "in").length;
+
+  $("#kpi-live").textContent = liveCount;
+  $("#kpi-upcoming").textContent = upCount;
+  $("#kpi-dc").textContent = bh.acc_dc ? `${bh.acc_dc}%` : "—";
+
+  if ($("#brand-sub")) {
+    const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    $("#brand-sub").textContent = liveCount > 0
+      ? `${liveCount} Live Game${liveCount > 1 ? "s" : ""} · Auto-updated ${nowTime}`
+      : `Simple Football Picks · Updated ${nowTime}`;
+  }
 }
 
 function populateLeagueSelectors() {
   const filterEl = $("#filter-league");
   const prevFilter = filterEl.value || "ALL";
+  const counts = {};
+  state.upcoming.forEach((m) => { counts[m.league] = (counts[m.league] || 0) + 1; });
+
   filterEl.innerHTML = `<option value="ALL">All Leagues (${state.upcoming.length})</option>`;
-  state.leagues
-    .filter((l) => l.upcoming > 0)
-    .forEach((l) => {
-      filterEl.innerHTML += `<option value="${l.code}">${l.flag} ${esc(l.name)} (${l.upcoming})</option>`;
-    });
-  filterEl.value = prevFilter;
+  state.leagues.forEach((l) => {
+    const cnt = counts[l.code] || 0;
+    if (cnt > 0) {
+      filterEl.innerHTML += `<option value="${l.code}">${esc(l.name)} (${cnt})</option>`;
+    }
+  });
+  filterEl.value = Array.from(filterEl.options).some((o) => o.value === prevFilter) ? prevFilter : "ALL";
 
   const predEl = $("#pred-league");
   const tblEl = $("#table-league");
-  const opts = state.leagues
-    .map((l) => `<option value="${l.code}">${l.flag} ${esc(l.name)}</option>`)
-    .join("");
-  predEl.innerHTML = opts;
-  tblEl.innerHTML = opts;
-  predEl.value = "E0";
-  tblEl.value = "E0";
+  if (!predEl.options.length) {
+    const opts = state.leagues.map((l) => `<option value="${l.code}">${esc(l.name)}</option>`).join("");
+    predEl.innerHTML = opts;
+    tblEl.innerHTML = opts;
+    predEl.value = "E0";
+    tblEl.value = "E0";
+  }
 }
 
-/* ---------- Upcoming Matches ---------- */
-function formBadgesHTML(badges) {
-  return (badges || [])
-    .slice(-5)
-    .map((r) => `<span class="form-dot form-${r}">${r}</span>`)
-    .join("");
-}
-
-function renderUpcoming() {
+/* ---------- Matches View (Live + Upcoming) ---------- */
+function renderMatches() {
   const league = $("#filter-league").value;
-  const valOnly = $("#filter-value-only").checked;
   const q = ($("#search-team").value || "").trim().toLowerCase();
+  const today = localIsoDate(0);
 
-  const filtered = state.upcoming.filter((m) => {
+  const matchesFilter = (m) => {
     if (league !== "ALL" && m.league !== league) return false;
-    if (valOnly && (!m.value_bets || m.value_bets.length === 0)) return false;
     if (q) {
       const hay = `${m.home} ${m.away} ${m.league_name} ${m.league}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
+    if (state.timeFilter === "live") return m.status === "in";
+    if (state.timeFilter === "today") return m.status === "in" || m.date === today;
+    if (state.timeFilter === "week") return m.date >= today;
     return true;
-  });
+  };
+
+  const filtered = state.upcoming.filter(matchesFilter);
+  const liveGames = filtered.filter((m) => m.status === "in");
+  const preGames = filtered.filter((m) => m.status !== "in");
+
+  const liveSec = $("#live-section");
+  const liveGrid = $("#live-grid");
+  if (liveGames.length && state.timeFilter !== "live") {
+    liveSec.hidden = false;
+    liveGrid.innerHTML = liveGames.map((m) => matchCardHTML(m)).join("");
+    wireMatchCards(liveGrid, liveGames);
+  } else {
+    liveSec.hidden = true;
+    liveGrid.innerHTML = "";
+  }
+
+  const targetList = state.timeFilter === "live" ? liveGames : preGames;
+  $("#upcoming-heading").querySelector("h2").textContent = state.timeFilter === "live" ? "Live Matches" : "Upcoming Matches";
+  $("#upcoming-subtitle").textContent = `${targetList.length} match${targetList.length === 1 ? "" : "es"} shown`;
 
   const grid = $("#upcoming-grid");
-  if (!filtered.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No fixtures match your filters. Try clearing the search or turning off <strong>Value Only</strong>.</div>`;
+  if (!targetList.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${
+      state.timeFilter === "live"
+        ? "No games are playing live right now. Switch to <strong>All Active</strong> to see upcoming games."
+        : "No upcoming matches match your search. Click <strong>Check Live Games</strong> or clear filters."
+    }</div>`;
     return;
   }
 
-  grid.innerHTML = filtered.map((m) => matchCardHTML(m)).join("");
-  grid.querySelectorAll(".match-card").forEach((card) => {
-    card.addEventListener("click", () => {
-      const fx = state.upcoming.find((x) => x.id === card.dataset.id);
+  grid.innerHTML = targetList.map((m) => matchCardHTML(m)).join("");
+  wireMatchCards(grid, targetList);
+}
+
+function wireMatchCards(container, list) {
+  container.querySelectorAll("[data-open-match]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const fx = list.find((x) => x.id === btn.dataset.openMatch);
       if (fx) openMatchModal(fx);
     });
   });
+  container.querySelectorAll("[data-quick-slip]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const fx = list.find((x) => x.id === btn.dataset.quickSlip);
+      if (!fx) return;
+      const bp = fx.best_pick;
+      const mo = fx.market_odds || {};
+      const mktOdds = bp.code === "H" ? mo.H : (bp.code === "A" ? mo.A : (bp.code === "O2.5" ? mo.O25 : null));
+      addToSlip({
+        fixture_id: fx.id,
+        match: `${fx.home} vs ${fx.away}`,
+        league: fx.league_name,
+        market: bp.market,
+        selection: plainPickLabel(bp.market, bp.label, fx.home, fx.away),
+        prob_pct: bp.prob_pct,
+        fair_odds: bp.fair_odds,
+        odds: mktOdds || bp.fair_odds,
+      });
+    });
+  });
+}
+
+function livePickStatusBadge(m) {
+  if (m.status !== "in" || m.home_score === null || m.away_score === null) return "";
+  const wonNow = gradePick(m.best_pick.code, m.home_score, m.away_score);
+  if (wonNow === true) return `<span class="live-status-pill live-win">Winning now</span>`;
+  if (wonNow === null) return `<span class="live-status-pill live-draw">Tied</span>`;
+  return `<span class="live-status-pill live-lose">Needs goal</span>`;
 }
 
 function matchCardHTML(m) {
@@ -266,130 +467,110 @@ function matchCardHTML(m) {
   const pH = mk["1x2"].H;
   const pD = mk["1x2"].D;
   const pA = mk["1x2"].A;
+  const isLive = m.status === "in";
+  const confLabel = m.confidence.label === "High" ? "Strong Pick" : (m.confidence.label === "Medium" ? "Good Pick" : "Close Game");
   const confCls = `conf-${m.confidence.label.toLowerCase()}`;
-  const hasVal = m.value_bets && m.value_bets.length > 0;
-  const topVal = hasVal ? m.value_bets[0] : null;
-  const mo = m.market_odds || {};
+  const friendlyPick = plainPickLabel(m.best_pick.market, m.best_pick.label, m.home, m.away);
 
-  let cellsHTML = "";
-  if (state.marketView === "1x2") {
-    const topCode = [
-      ["H", pH.prob], ["D", pD.prob], ["A", pA.prob],
-    ].sort((a, b) => b[1] - a[1])[0][0];
-    cellsHTML = `<div class="market-cells">
-      <div class="m-cell ${topCode === "H" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>1 (Home)</span><span>${mo.H ? mo.H.toFixed(2) : ""}</span></div>
-        <div class="m-cell-prob mono">${pH.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${pH.fair_odds}</div>
-      </div>
-      <div class="m-cell ${topCode === "D" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>X (Draw)</span><span>${mo.D ? mo.D.toFixed(2) : ""}</span></div>
-        <div class="m-cell-prob mono">${pD.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${pD.fair_odds}</div>
-      </div>
-      <div class="m-cell ${topCode === "A" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>2 (Away)</span><span>${mo.A ? mo.A.toFixed(2) : ""}</span></div>
-        <div class="m-cell-prob mono">${pA.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${pA.fair_odds}</div>
-      </div>
-    </div>`;
-  } else if (state.marketView === "dc") {
-    const dc = mk.double_chance;
-    const top = Object.entries(dc).sort((a, b) => b[1].prob - a[1].prob)[0][0];
-    cellsHTML = `<div class="market-cells">
-      <div class="m-cell ${top === "1X" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>1X</span><span>Home/Draw</span></div>
-        <div class="m-cell-prob mono">${dc["1X"].pct}%</div>
-        <div class="m-cell-odds mono">Fair ${dc["1X"].fair_odds}</div>
-      </div>
-      <div class="m-cell ${top === "12" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>12</span><span>Either</span></div>
-        <div class="m-cell-prob mono">${dc["12"].pct}%</div>
-        <div class="m-cell-odds mono">Fair ${dc["12"].fair_odds}</div>
-      </div>
-      <div class="m-cell ${top === "X2" ? "is-top" : ""}">
-        <div class="m-cell-top"><span>X2</span><span>Draw/Away</span></div>
-        <div class="m-cell-prob mono">${dc["X2"].pct}%</div>
-        <div class="m-cell-odds mono">Fair ${dc["X2"].fair_odds}</div>
-      </div>
-    </div>`;
-  } else if (state.marketView === "ou") {
-    const ou = mk.over_under;
-    cellsHTML = `<div class="market-cells">
-      <div class="m-cell ${ou["1.5"].over.prob >= 0.65 ? "is-top" : ""}">
-        <div class="m-cell-top"><span>Over 1.5</span><span></span></div>
-        <div class="m-cell-prob mono">${ou["1.5"].over.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${ou["1.5"].over.fair_odds}</div>
-      </div>
-      <div class="m-cell ${ou["2.5"].over.prob >= 0.52 ? "is-top" : ""}">
-        <div class="m-cell-top"><span>O/U 2.5</span><span>${mo.O25 ? mo.O25.toFixed(2) : ""}</span></div>
-        <div class="m-cell-prob mono">${ou["2.5"].over.pct}% / ${ou["2.5"].under.pct}%</div>
-        <div class="m-cell-odds mono">O ${ou["2.5"].over.fair_odds} · U ${ou["2.5"].under.fair_odds}</div>
-      </div>
-      <div class="m-cell ${ou["3.5"].under.prob >= 0.65 ? "is-top" : ""}">
-        <div class="m-cell-top"><span>Under 3.5</span><span></span></div>
-        <div class="m-cell-prob mono">${ou["3.5"].under.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${ou["3.5"].under.fair_odds}</div>
-      </div>
-    </div>`;
-  } else {
-    const btts = mk.btts;
-    cellsHTML = `<div class="market-cells cols-2">
-      <div class="m-cell ${btts.yes.prob >= 0.5 ? "is-top" : ""}">
-        <div class="m-cell-top"><span>BTTS: Yes</span><span>Both Score</span></div>
-        <div class="m-cell-prob mono">${btts.yes.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${btts.yes.fair_odds}</div>
-      </div>
-      <div class="m-cell ${btts.no.prob > 0.5 ? "is-top" : ""}">
-        <div class="m-cell-top"><span>BTTS: No</span><span>Clean Sheet</span></div>
-        <div class="m-cell-prob mono">${btts.no.pct}%</div>
-        <div class="m-cell-odds mono">Fair ${btts.no.fair_odds}</div>
-      </div>
-    </div>`;
-  }
+  const topRight = isLive
+    ? `<span class="live-pill"><span class="dot-live" aria-hidden="true"></span>LIVE ${esc(m.clock || m.status_detail || "")}</span>`
+    : `<span class="conf-badge ${confCls}">${confLabel}</span>`;
+
+  const centerBlock = isLive && m.home_score !== null && m.away_score !== null
+    ? `<div class="center-score tabular">${m.home_score} - ${m.away_score}</div>`
+    : `<div class="center-vs">VS</div>`;
 
   return `
-    <article class="match-card" data-id="${esc(m.id)}">
-      <div class="match-card-top">
-        <span class="league-tag">${esc(m.league_name)} · ${esc(m.date.slice(5))} ${esc(m.time)}</span>
-        <div style="display:flex; gap:5px; align-items:center;">
-          ${hasVal ? `<span class="value-pill">+${topVal.ev_pct}% EV</span>` : ""}
-          <span class="conf-badge ${confCls}">${m.confidence.label}</span>
+    <article class="match-card ${isLive ? "is-live" : ""}">
+      <div class="card-meta">
+        <span class="league-tag">${esc(m.league_name)} · ${esc(isLive ? "Playing Now" : formatMatchDate(m.date, m.time))}</span>
+        ${topRight}
+      </div>
+
+      <div class="matchup-row">
+        <div class="team-label">${esc(m.home)}</div>
+        ${centerBlock}
+        <div class="team-label away">${esc(m.away)}</div>
+      </div>
+
+      <div class="chance-wrap">
+        <div class="prob-bar" aria-label="Win chances">
+          <div class="prob-seg-h" style="width:${pH.pct}%"></div>
+          <div class="prob-seg-d" style="width:${pD.pct}%"></div>
+          <div class="prob-seg-a" style="width:${pA.pct}%"></div>
+        </div>
+        <div class="chance-labels">
+          <span>${esc(m.home)} ${pH.pct}%</span>
+          <span>Draw ${pD.pct}%</span>
+          <span>${esc(m.away)} ${pA.pct}%</span>
         </div>
       </div>
 
-      <div class="teams-row">
-        <div class="team-side">
-          <div class="team-name">${esc(m.home)}</div>
-          <div class="form-strip">${formBadgesHTML(m.form.home_all.badges)}</div>
+      <div class="pick-strip">
+        <div>
+          <div class="pick-sub">Recommended Pick</div>
+          <div class="pick-title">${esc(friendlyPick)}</div>
         </div>
-        <div class="xg-center">
-          <div class="xg-val mono">${mk.xg_home.toFixed(1)}–${mk.xg_away.toFixed(1)}</div>
-          <div class="xg-lbl">Model xG</div>
-        </div>
-        <div class="team-side away">
-          <div class="team-name">${esc(m.away)}</div>
-          <div class="form-strip">${formBadgesHTML(m.form.away_all.badges)}</div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          ${livePickStatusBadge(m)}
+          <span class="pick-pct">${m.best_pick.prob_pct}%</span>
         </div>
       </div>
 
-      <div class="prob-bar" title="Home ${pH.pct}% · Draw ${pD.pct}% · Away ${pA.pct}%">
-        <div class="prob-seg-h" style="width:${pH.pct}%"></div>
-        <div class="prob-seg-d" style="width:${pD.pct}%"></div>
-        <div class="prob-seg-a" style="width:${pA.pct}%"></div>
-      </div>
-
-      ${cellsHTML}
-
-      <div class="card-foot">
-        <span class="best-pick-line">Top Lean: <strong>${esc(m.best_pick.label)}</strong> (${m.best_pick.prob_pct}%)</span>
-        <span class="muted mono">Score ${esc(mk.top_scores[0].score)}</span>
+      <div class="card-actions">
+        <button class="btn-mini" data-open-match="${esc(m.id)}">Full Stats &amp; Odds</button>
+        <button class="btn-mini" data-quick-slip="${esc(m.id)}">+ Add to Slip</button>
       </div>
     </article>
   `;
 }
 
-/* ---------- Top Picks & SportyBet Tickets ---------- */
+/* ---------- Recent Results (Removed from Upcoming, Added to History) ---------- */
+function resultCardHTML(r) {
+  const verdict = r.won === true
+    ? `<span class="ev-badge ev-pos">WON</span>`
+    : (r.won === false ? `<span class="ev-badge ev-neg">LOST</span>` : `<span class="ev-badge ev-mid">VOID</span>`);
+  const friendlyPick = plainPickLabel("", r.pick_label, r.home, r.away);
+  return `
+    <div class="result-card">
+      <div class="result-top">
+        <span>${esc(r.league_name)}</span>
+        <span>${esc(formatMatchDate(r.date, ""))} · FT</span>
+      </div>
+      <div class="result-score-row">
+        <span>${esc(r.home)} vs ${esc(r.away)}</span>
+        <span class="tabular">${r.home_score} - ${r.away_score}</span>
+      </div>
+      <div class="result-grade">
+        <span>Pick: <strong>${esc(friendlyPick)}</strong> (${r.pick_prob_pct}%)</span>
+        ${verdict}
+      </div>
+    </div>
+  `;
+}
+
+function renderRecentStrip() {
+  const sec = $("#recent-strip");
+  const grid = $("#recent-strip-grid");
+  if (!state.recentResults.length) {
+    sec.hidden = true;
+    return;
+  }
+  sec.hidden = false;
+  grid.innerHTML = state.recentResults.slice(0, 6).map(resultCardHTML).join("");
+}
+
+function renderFullResults() {
+  const grid = $("#results-full-grid");
+  if (!grid) return;
+  if (!state.recentResults.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No finished games recorded in the last few days yet.</div>`;
+    return;
+  }
+  grid.innerHTML = state.recentResults.map(resultCardHTML).join("");
+}
+
+/* ---------- Best Bets & Ready-Made Slips ---------- */
 function renderSportyBetTickets() {
   const wrap = $("#sportybet-tickets");
   if (!wrap) return;
@@ -398,28 +579,26 @@ function renderSportyBetTickets() {
     wrap.innerHTML = "";
     return;
   }
-
   wrap.innerHTML = tickets.map((t, idx) => `
     <div class="ticket-card">
       <div class="ticket-card-head">
         <div>
-          <span class="league-tag">${t.legs_count} Independent Legs</span>
-          <h3 style="font-size:15px; margin-top:2px;">${esc(t.title)}</h3>
-          <p class="muted small">${esc(t.subtitle)}</p>
+          <h3 style="font-size:16px; font-weight:800;">${esc(t.title)}</h3>
+          <p class="muted small">${t.legs_count} games · ${t.combined_prob_pct}% chance all win</p>
         </div>
-        <span class="conf-badge conf-high mono">${t.combined_prob_pct}%</span>
+        <span class="conf-badge conf-high tabular">${t.combined_prob_pct}%</span>
       </div>
       <div class="ticket-legs">
         ${t.items.map((it) => `
           <div class="ticket-leg-row">
-            <span><strong>${esc(it.selection)}</strong> <span class="muted">(${esc(it.match)})</span></span>
-            <span class="mono text-emerald">${it.prob_pct}%</span>
+            <span><strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
+            <span class="tabular text-emerald">${it.prob_pct}%</span>
           </div>
         `).join("")}
       </div>
       <div class="ticket-foot">
-        <span class="small muted">Need SportyBet odds &gt; <strong class="mono text-emerald">${t.breakeven_odds}</strong></span>
-        <button class="btn-mini" data-load-ticket="${idx}">Load into Slip</button>
+        <span class="small muted">Good if SportyBet total odds &gt; <strong class="tabular text-emerald">${t.breakeven_odds}</strong></span>
+        <button class="btn-mini" data-load-ticket="${idx}">Use This Slip</button>
       </div>
     </div>
   `).join("");
@@ -432,73 +611,62 @@ function renderSportyBetTickets() {
       saveSlipLocal();
       renderSlip();
       $("#slip-drawer").hidden = false;
-      toast(`Loaded ${t.title} into Slip`);
+      toast(`Added ${t.title} to your slip`);
     });
   });
 }
 
 function formatPickVerdict(prob, odds, sharpProb) {
-  if (!odds || odds <= 1.0) return `<span class="muted small">Enter odds</span>`;
+  if (!odds || odds <= 1.0) return `<span class="muted small">Type SportyBet odds</span>`;
   const ev = (prob * odds - 1) * 100;
   const edge = (prob - 1 / odds) * 100;
   const sharpEv = sharpProb ? (sharpProb * odds - 1) * 100 : null;
-  let tag = "SKIP";
-  let cls = "ev-neg";
   if (ev >= 5 && edge >= 3 && (sharpEv === null || sharpEv >= -2)) {
-    tag = "STRONG";
-    cls = "ev-pos";
-  } else if (ev >= 3 && edge >= 2) {
-    tag = "VALUE";
-    cls = "ev-pos";
-  } else if (ev >= 0) {
-    tag = "FAIR";
-    cls = "";
+    return `<span class="ev-badge ev-pos">Great Odds (+${ev.toFixed(0)}%)</span>`;
   }
-  return `<span class="ev-badge ${cls} mono">${ev >= 0 ? "+" : ""}${ev.toFixed(1)}% · ${tag}</span>`;
+  if (ev >= 3 && edge >= 2) {
+    return `<span class="ev-badge ev-pos">Good Odds (+${ev.toFixed(0)}%)</span>`;
+  }
+  if (ev >= 0) {
+    return `<span class="ev-badge ev-mid">Fair Odds</span>`;
+  }
+  return `<span class="ev-badge ev-neg">Too Low — Skip</span>`;
 }
 
 function renderPicks() {
   let list = [];
   if (state.picksMode === "safe_legs") {
     list = (state.sportybet && state.sportybet.safe_legs) || [];
-  } else if (state.picksMode === "value") {
+  } else {
     const sbSingles = (state.sportybet && state.sportybet.singles) || [];
     list = sbSingles.length ? sbSingles : (state.picks.value_picks || []);
-  } else {
-    list = state.picks.high_probability || [];
   }
 
   const tbody = $("#picks-tbody");
   if (!list || !list.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center; padding:26px;">No picks available in this category right now.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center; padding:28px;">No upcoming picks available in this view right now. Click <strong>Check Live Games</strong> to update.</td></tr>`;
     return;
   }
 
   tbody.innerHTML = list.map((p, idx) => {
-    const selLabel = p.selection || p.label;
+    const selLabel = plainPickLabel(p.market, p.selection || p.label, p.home, p.away);
     const prob = (p.prob_pct || 0) / 100;
     const sharpProb = p.sharp_pct ? p.sharp_pct / 100 : null;
-    const sharpFair = p.sharp_fair_odds || (p.sharp_pct ? (100 / Math.max(1, p.sharp_pct)).toFixed(2) : null);
     const initOdds = (p.has_market_odds === false) ? "" : (p.odds ? Number(p.odds).toFixed(2) : "");
-    const evHTML = initOdds ? formatPickVerdict(prob, Number(initOdds), sharpProb) : `<span class="muted small">Enter odds</span>`;
-    const sharpBadge = p.sharp_aligned && sharpFair ? `<span class="sharp-badge" title="Model aligns with Betfair Exchange">BFE ✓</span>` : "";
+    const evHTML = initOdds ? formatPickVerdict(prob, Number(initOdds), sharpProb) : `<span class="muted small">Type SportyBet odds</span>`;
 
     return `
       <tr>
         <td>
-          <div class="mono small">${esc(p.date.slice(5))} ${esc(p.time)}</div>
+          <div class="small">${esc(formatMatchDate(p.date, p.time))}</div>
           <div class="muted small">${esc(p.league_name)}</div>
         </td>
         <td><strong>${esc(p.home)}</strong> vs ${esc(p.away)}</td>
-        <td>
-          <div class="small muted">${esc(p.market)}${sharpBadge}</div>
-          <strong>${esc(selLabel)}</strong>
-        </td>
-        <td class="num mono">${esc(p.xg || "—")}</td>
-        <td class="num mono"><strong>${p.prob_pct}%</strong><div class="small muted">Fair ${p.fair_odds}</div></td>
-        <td class="num mono">${sharpFair ? `${sharpFair}<div class="small muted">${p.sharp_pct}%</div>` : "—"}</td>
+        <td><strong>${esc(selLabel)}</strong></td>
+        <td class="num tabular"><strong>${p.prob_pct}%</strong></td>
+        <td class="num tabular">${p.fair_odds}</td>
         <td class="num">
-          <input type="number" step="0.01" min="1.01" placeholder="Odds" value="${initOdds}" class="sb-odds-inline" data-pick-odds="${idx}" aria-label="SportyBet odds for ${esc(selLabel)}" />
+          <input type="number" step="0.01" min="1.01" placeholder="e.g. 1.45" value="${initOdds}" class="sb-odds-inline" data-pick-odds="${idx}" aria-label="SportyBet odds for ${esc(selLabel)}" />
         </td>
         <td class="num" data-pick-verdict="${idx}">${evHTML}</td>
         <td class="num">
@@ -530,7 +698,7 @@ function renderPicks() {
         match: `${p.home} vs ${p.away}`,
         league: p.league_name,
         market: p.market,
-        selection: p.selection || p.label,
+        selection: plainPickLabel(p.market, p.selection || p.label, p.home, p.away),
         prob_pct: p.prob_pct,
         fair_odds: p.fair_odds,
         odds: od,
@@ -539,7 +707,14 @@ function renderPicks() {
   });
 }
 
-/* ---------- Detail Builder (reused by Modal & Custom Predictor) ---------- */
+/* ---------- Match Detail Modal & Custom Predictor ---------- */
+function formBadgesHTML(badges) {
+  return (badges || [])
+    .slice(-5)
+    .map((r) => `<span class="form-dot form-${r}">${r}</span>`)
+    .join("");
+}
+
 function buildDetailHTML(p, containerId) {
   const mk = p.markets;
   const mo = p.market_odds || {};
@@ -547,32 +722,28 @@ function buildDetailHTML(p, containerId) {
   const maxMat = Math.max(...mk.score_matrix.flat());
 
   const marketRows = [
-    { market: "1X2", label: `${p.home} Win (1)`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
-    { market: "1X2", label: `Draw (X)`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
-    { market: "1X2", label: `${p.away} Win (2)`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
-    { market: "Double Chance", label: `${p.home} or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
-    { market: "Double Chance", label: `Draw or ${p.away} (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
-    { market: "Double Chance", label: `${p.home} or ${p.away} (12)`, prob: mk.double_chance["12"].prob, pct: mk.double_chance["12"].pct, fair: mk.double_chance["12"].fair_odds, sharp: sp["12"] ? sp["12"] / 100 : null, odds: "" },
-    { market: "Over/Under", label: "Over 1.5 Goals", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
-    { market: "Over/Under", label: "Over 2.5 Goals", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
-    { market: "Over/Under", label: "Under 2.5 Goals", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
-    { market: "Over/Under", label: "Under 3.5 Goals", prob: mk.over_under["3.5"].under.prob, pct: mk.over_under["3.5"].under.pct, fair: mk.over_under["3.5"].under.fair_odds, sharp: null, odds: "" },
-    { market: "BTTS", label: "BTTS: Yes", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
-    { market: "BTTS", label: "BTTS: No", prob: mk.btts.no.prob, pct: mk.btts.no.pct, fair: mk.btts.no.fair_odds, sharp: null, odds: "" },
-    { market: "Draw No Bet", label: `${p.home} (DNB)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
-    { market: "Draw No Bet", label: `${p.away} (DNB)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
+    { market: "Winner", label: `${p.home} Win`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
+    { market: "Winner", label: `Draw`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
+    { market: "Winner", label: `${p.away} Win`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
+    { market: "Safe Double Chance", label: `${p.home} Win or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
+    { market: "Safe Double Chance", label: `${p.away} Win or Draw (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
+    { market: "Goals", label: "At least 2 goals (Over 1.5)", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
+    { market: "Goals", label: "3+ goals (Over 2.5)", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
+    { market: "Goals", label: "2 goals or less (Under 2.5)", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
+    { market: "Both Score", label: "Both Teams Score: Yes", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
+    { market: "Draw = Money Back", label: `${p.home} (Draw No Bet)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
+    { market: "Draw = Money Back", label: `${p.away} (Draw No Bet)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
   ];
 
   const rowsHTML = marketRows.map((r, i) => {
     const evCell = formatPickVerdict(r.prob, Number(r.odds), r.sharp);
-    const sharpNote = r.sharp ? ` · BFE ${(1 / r.sharp).toFixed(2)}` : "";
     return `
-      <div class="mkt-row" data-row="${i}" data-prob="${r.prob}">
+      <div class="mkt-row" data-row="${i}">
         <div>
           <div class="small muted">${esc(r.market)}</div>
           <strong>${esc(r.label)}</strong>
         </div>
-        <div class="mono"><strong>${r.pct}%</strong><div class="small muted">Fair ${r.fair}${sharpNote}</div></div>
+        <div class="tabular"><strong>${r.pct}%</strong><div class="small muted">Fair ${r.fair}</div></div>
         <div class="hide-sm">
           <input type="number" step="0.01" min="1.01" placeholder="Odds" class="mkt-odds-input" value="${r.odds}" data-odds-idx="${i}" aria-label="SportyBet odds for ${esc(r.label)}" />
         </div>
@@ -582,64 +753,57 @@ function buildDetailHTML(p, containerId) {
     `;
   }).join("");
 
-  // Heatmap matrix
   let matHTML = `<table class="matrix-table"><thead><tr><th>H \\ A</th>${[0,1,2,3,4,5].map(j => `<th>${j}</th>`).join("")}</tr></thead><tbody>`;
   for (let i = 0; i < 6; i++) {
     matHTML += `<tr><th>${i}</th>`;
     for (let j = 0; j < 6; j++) {
       const val = mk.score_matrix[i][j];
       const alpha = maxMat > 0 ? Math.min(0.82, (val / maxMat) * 0.78 + 0.05) : 0.05;
-      matHTML += `<td style="background:rgba(34,197,94,${alpha.toFixed(2)}); color:${alpha > 0.45 ? "#062110" : "#edf3f0"}; font-weight:${alpha > 0.45 ? 700 : 400};">${(val * 100).toFixed(1)}</td>`;
+      matHTML += `<td style="background:rgba(34,197,94,${alpha.toFixed(2)}); color:${alpha > 0.45 ? "#062110" : "#f2f6f4"}; font-weight:${alpha > 0.45 ? 700 : 400};">${(val * 100).toFixed(0)}%</td>`;
     }
     matHTML += `</tr>`;
   }
   matHTML += `</tbody></table>`;
 
-  const topScoresHTML = mk.top_scores
-    .map((s) => `<span class="m-cell" style="padding:5px 9px;"><span class="mono" style="font-weight:700;">${s.score}</span><span class="small muted mono">${(s.prob*100).toFixed(1)}%</span></span>`)
-    .join("");
-
   const h2hHTML = (p.h2h && p.h2h.length)
-    ? p.h2h.map((g) => `<div style="display:flex; justify-content:space-between; font-size:12px; padding:5px 0; border-bottom:1px solid var(--border);"><span class="muted mono">${g.date}</span><span>${esc(g.home)} <strong>${g.score}</strong> ${esc(g.away)}</span></div>`).join("")
-    : `<p class="muted small">No recent head-to-head meetings in dataset.</p>`;
+    ? p.h2h.map((g) => `<div style="display:flex; justify-content:space-between; font-size:13px; padding:5px 0; border-bottom:1px solid var(--border);"><span class="muted tabular">${g.date}</span><span>${esc(g.home)} <strong>${g.score}</strong> ${esc(g.away)}</span></div>`).join("")
+    : `<p class="muted small">No recent head-to-head games in the last 10 seasons.</p>`;
 
   const html = `
-    <div class="bt-kpi-grid" style="margin-bottom:0;">
-      <div class="bt-kpi"><span class="stat-label">${esc(p.home)} xG</span><div class="stat-value mono text-emerald">${mk.xg_home.toFixed(2)}</div><div class="sub">Elo ${p.ratings.home_elo} · Att ${p.ratings.home_attack} / Def ${p.ratings.home_defense}</div></div>
-      <div class="bt-kpi"><span class="stat-label">${esc(p.away)} xG</span><div class="stat-value mono" style="color:var(--blue);">${mk.xg_away.toFixed(2)}</div><div class="sub">Elo ${p.ratings.away_elo} · Att ${p.ratings.away_attack} / Def ${p.ratings.away_defense}</div></div>
-      <div class="bt-kpi"><span class="stat-label">Expected Total</span><div class="stat-value mono">${mk.xg_total.toFixed(2)}</div><div class="sub">Top Score: ${mk.top_scores[0].score} (${(mk.top_scores[0].prob*100).toFixed(1)}%)</div></div>
-      <div class="bt-kpi"><span class="stat-label">Top Lean</span><div class="stat-value" style="font-size:16px; color:var(--emerald);">${esc(p.best_pick.label)}</div><div class="sub">${p.best_pick.prob_pct}% · Fair ${p.best_pick.fair_odds}</div></div>
+    <div class="kpi-grid" style="margin-bottom:0;">
+      <div class="kpi-box"><div class="kpi-label">Expected Score</div><div class="kpi-val text-emerald">${mk.top_scores[0].score}</div><div class="kpi-sub">${(mk.top_scores[0].prob*100).toFixed(0)}% most likely result</div></div>
+      <div class="kpi-box"><div class="kpi-label">Expected Total Goals</div><div class="kpi-val">${mk.xg_total.toFixed(1)}</div><div class="kpi-sub">${esc(p.home)} ${mk.xg_home.toFixed(1)} – ${mk.xg_away.toFixed(1)} ${esc(p.away)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Our Top Pick</div><div class="kpi-val" style="font-size:18px; color:var(--emerald);">${esc(plainPickLabel(p.best_pick.market, p.best_pick.label, p.home, p.away))}</div><div class="kpi-sub">${p.best_pick.prob_pct}% chance to win</div></div>
     </div>
 
     <div class="detail-grid">
       <div class="detail-box">
-        <h4>All Markets &amp; SportyBet Odds Checker</h4>
+        <h4>All Bet Options &amp; SportyBet Odds Checker</h4>
         <div class="mkt-rows" id="${containerId}-rows">${rowsHTML}</div>
       </div>
 
       <div style="display:flex; flex-direction:column; gap:14px;">
         <div class="detail-box">
-          <h4>Scoreline Probability Matrix (%)</h4>
-          ${matHTML}
-          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">${topScoresHTML}</div>
-        </div>
-
-        <div class="detail-box">
-          <h4>Recent Form (Last 5)</h4>
+          <h4>Recent Form (Last 5 Games)</h4>
           <div style="display:flex; flex-direction:column; gap:10px;">
             <div>
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><strong>${esc(p.home)}</strong><span class="mono small muted">${p.form.home_all.ppg} PPG · O2.5 ${p.form.home_all.o25_pct}% · BTTS ${p.form.home_all.btts_pct}%</span></div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><strong>${esc(p.home)}</strong><span class="small muted">Avg ${p.form.home_all.gf_avg} goals scored</span></div>
               <div class="form-strip">${formBadgesHTML(p.form.home_all.badges)}</div>
             </div>
             <div>
-              <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><strong>${esc(p.away)}</strong><span class="mono small muted">${p.form.away_all.ppg} PPG · O2.5 ${p.form.away_all.o25_pct}% · BTTS ${p.form.away_all.btts_pct}%</span></div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><strong>${esc(p.away)}</strong><span class="small muted">Avg ${p.form.away_all.gf_avg} goals scored</span></div>
               <div class="form-strip">${formBadgesHTML(p.form.away_all.badges)}</div>
             </div>
           </div>
         </div>
 
         <div class="detail-box">
-          <h4>Head-to-Head History</h4>
+          <h4>Chance of Each Exact Score (%)</h4>
+          ${matHTML}
+        </div>
+
+        <div class="detail-box">
+          <h4>Past Meetings (Head-to-Head)</h4>
           ${h2hHTML}
         </div>
       </div>
@@ -656,12 +820,7 @@ function wireDetailInteractions(containerEl, p, marketRows) {
       const r = marketRows[idx];
       const od = parseFloat(inp.value);
       const cell = containerEl.querySelector(`[data-ev-idx="${idx}"]`);
-      if (!od || od <= 1.0) {
-        cell.innerHTML = `<span class="muted small">Enter odds</span>`;
-        return;
-      }
-      const edge = (r.prob - 1 / od) * 100;
-      cell.innerHTML = `${formatPickVerdict(r.prob, od, r.sharp)}<div class="small muted mono">${edge >= 0 ? "+" : ""}${edge.toFixed(1)}% edge</div>`;
+      cell.innerHTML = formatPickVerdict(r.prob, od, r.sharp);
     });
   });
 
@@ -686,9 +845,11 @@ function wireDetailInteractions(containerEl, p, marketRows) {
 }
 
 function openMatchModal(p) {
-  $("#modal-league").textContent = `${p.league_name} · ${p.date} ${p.time}`;
-  $("#modal-title").textContent = `${p.home} vs ${p.away}`;
-  $("#modal-meta").textContent = p.referee ? `Referee: ${p.referee}` : "Model Confidence: " + p.confidence.label;
+  $("#modal-league").textContent = `${p.league_name} · ${p.status === "in" ? `LIVE ${p.clock || ""}` : formatMatchDate(p.date, p.time)}`;
+  $("#modal-title").textContent = p.status === "in" && p.home_score !== null
+    ? `${p.home} ${p.home_score} - ${p.away_score} ${p.away}`
+    : `${p.home} vs ${p.away}`;
+  $("#modal-meta").textContent = p.referee ? `Referee: ${p.referee}` : `Confidence: ${p.confidence.label}`;
   const body = $("#modal-body");
   const { html, marketRows } = buildDetailHTML(p, "modal");
   body.innerHTML = html;
@@ -700,28 +861,7 @@ function closeModal() {
   $("#match-modal").hidden = true;
 }
 
-/* ---------- Custom Predictor Tab ---------- */
-async function loadPredictorTeams(league) {
-  try {
-    let teamList = state.teams[league];
-    if (!teamList) {
-      const data = await apiGet(`api/teams?league=${encodeURIComponent(league)}`);
-      teamList = data.teams;
-      state.teams[league] = teamList;
-    }
-    const opts = teamList.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
-    $("#pred-home").innerHTML = opts;
-    $("#pred-away").innerHTML = opts;
-    if (teamList.length > 1) {
-      $("#pred-home").selectedIndex = 0;
-      $("#pred-away").selectedIndex = 1;
-    }
-  } catch (e) {
-    toast("Could not load teams");
-  }
-}
-
-/* ---------- Static-Mode Dixon-Coles Predictor ---------- */
+/* ---------- Client-Side Predictor & Live ESPN Sync ---------- */
 function poissonPmf(k, lam) {
   if (lam <= 0) return k === 0 ? 1 : 0;
   let fact = 1;
@@ -737,15 +877,17 @@ function dixonColesTau(x, y, lam, mu, rho) {
   return 1;
 }
 
-async function predictStatic(league, home, away) {
-  if (!state.ratings) {
-    const data = await apiGet("api_data/ratings.json");
-    state.ratings = data.leagues || {};
-  }
-  const lg = state.ratings[league];
-  if (!lg || !lg.teams[home] || !lg.teams[away]) {
-    throw new Error("Ratings unavailable for selected teams");
-  }
+async function ensureRatingsLoaded() {
+  if (state.ratings) return;
+  const data = await apiGet("api_data/ratings.json");
+  state.ratings = data.leagues || {};
+  state.espnSlugs = data.espn_slugs || {};
+  state.teamAliases = data.team_aliases || {};
+}
+
+function buildPredictionFromRatings(league, home, away, odds = null) {
+  const lg = state.ratings && state.ratings[league];
+  if (!lg || !lg.teams[home] || !lg.teams[away]) return null;
   const ht = lg.teams[home];
   const at = lg.teams[away];
   const ah = 0.60 * ht.att_h + 0.40 * ht.att_all;
@@ -787,9 +929,7 @@ async function predictStatic(league, home, away) {
       for (const line of Object.keys(ou)) {
         if (tot > Number(line)) ou[line] += p;
       }
-      if (i <= 5 && j <= 5) {
-        scores.push({ score: `${i}-${j}`, home: i, away: j, prob: Number(p.toFixed(4)) });
-      }
+      if (i <= 5 && j <= 5) scores.push({ score: `${i}-${j}`, home: i, away: j, prob: Number(p.toFixed(4)) });
     }
   }
   scores.sort((a, b) => b.prob - a.prob);
@@ -807,9 +947,7 @@ async function predictStatic(league, home, away) {
     double_chance: { "1X": entry(pH + pD), X2: entry(pD + pA), "12": entry(pH + pA) },
     btts: { yes: entry(pBtts), no: entry(1 - pBtts) },
     dnb: { H: entry(pDnbH), A: entry(pDnbA) },
-    over_under: Object.fromEntries(
-      Object.entries(ou).map(([ln, p]) => [ln, { over: entry(p), under: entry(1 - p) }])
-    ),
+    over_under: Object.fromEntries(Object.entries(ou).map(([ln, p]) => [ln, { over: entry(p), under: entry(1 - p) }])),
     top_scores: scores.slice(0, 6),
     score_matrix: mat.slice(0, 6).map((r) => r.slice(0, 6).map((v) => Number(v.toFixed(4)))),
   };
@@ -841,12 +979,41 @@ async function predictStatic(league, home, away) {
     confScore = Math.min(82, Math.round(45 + probs[0] * 38));
   }
 
+  const valueBets = [];
+  if (odds) {
+    const checkMap = [
+      ["1X2", "H", `${home} Win`, markets["1x2"].H.prob, odds.H],
+      ["1X2", "D", "Draw", markets["1x2"].D.prob, odds.D],
+      ["1X2", "A", `${away} Win`, markets["1x2"].A.prob, odds.A],
+    ];
+    checkMap.forEach(([mkt, code, label, prob, od]) => {
+      if (!od || od <= 1.0) return;
+      const ev = prob * od - 1;
+      const edge = prob - 1 / od;
+      if (ev >= 0.035 && edge >= 0.02) {
+        valueBets.push({
+          market: mkt,
+          code,
+          label,
+          prob_pct: Number((prob * 100).toFixed(1)),
+          fair_odds: Number((1 / Math.max(0.01, prob)).toFixed(2)),
+          odds: Number(od.toFixed(2)),
+          ev_pct: Number((ev * 100).toFixed(1)),
+          edge_pct: Number((edge * 100).toFixed(1)),
+          sharp_aligned: true,
+          is_value: true,
+        });
+      }
+    });
+  }
+
   const pairKey = [home, away].sort().join("||");
   return {
     league,
     league_name: lg.name,
     home,
     away,
+    min_team_weight: minW,
     markets,
     sharp_probs: {},
     confidence: { label: confLabel, score: confScore },
@@ -857,6 +1024,7 @@ async function predictStatic(league, home, away) {
       prob_pct: Number((best[3] * 100).toFixed(1)),
       fair_odds: Number((1 / Math.max(0.01, best[3])).toFixed(2)),
     },
+    value_bets: valueBets,
     ratings: {
       home_elo: ht.elo,
       away_elo: at.elo,
@@ -870,20 +1038,312 @@ async function predictStatic(league, home, away) {
   };
 }
 
+function cleanTeamKey(name) {
+  return String(name || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s&-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function mapEspnTeamJS(rawName, leagueTeams) {
+  if (!rawName) return rawName;
+  if (leagueTeams && leagueTeams.includes(rawName)) return rawName;
+  const key = cleanTeamKey(rawName);
+  if (state.teamAliases && state.teamAliases[key]) {
+    const mapped = state.teamAliases[key];
+    if (!leagueTeams || leagueTeams.includes(mapped)) return mapped;
+  }
+  if (leagueTeams) {
+    const byClean = new Map(leagueTeams.map((t) => [cleanTeamKey(t), t]));
+    if (byClean.has(key)) return byClean.get(key);
+    const stripped = key.replace(/\b(fc|afc|sc|cf|as|aj|rc|sv|tsg|vfb|pec|city|united|town|rovers|wanderers|athletic|albion)\b/g, "").replace(/\s+/g, " ").trim();
+    if (byClean.has(stripped)) return byClean.get(stripped);
+    for (const [kc, orig] of byClean.entries()) {
+      if (stripped.length >= 4 && (stripped === kc || key.includes(kc))) return orig;
+    }
+  }
+  return rawName;
+}
+
+function americanToDecimalJS(val) {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim().toUpperCase();
+  if (!s) return null;
+  if (s === "EVEN" || s === "EV") return 2.0;
+  const num = Number(s);
+  if (Number.isNaN(num)) return null;
+  if (num >= 100) return Number((1 + num / 100).toFixed(2));
+  if (num <= -100) return Number((1 + 100 / Math.abs(num)).toFixed(2));
+  return null;
+}
+
+function rebuildDerivedPicks() {
+  const safeLegs = [];
+  const singles = [];
+  const preds = state.upcoming;
+
+  preds.forEach((p) => {
+    if (p.status === "post") return;
+    const mk = p.markets;
+    const mo = p.market_odds || {};
+    (p.value_bets || []).forEach((vb) => {
+      singles.push({
+        fixture_id: p.id, date: p.date, time: p.time,
+        league: p.league, league_name: p.league_name, home: p.home, away: p.away,
+        match: `${p.home} vs ${p.away}`,
+        ...vb,
+      });
+    });
+
+    const cands = [
+      ["Double Chance", "1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null],
+      ["Double Chance", "X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null],
+      ["Over/Under", "O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null],
+      ["Over/Under", "U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null],
+      ["1X2", "H", `${p.home} Win`, mk["1x2"].H.prob, mo.H || null],
+      ["1X2", "A", `${p.away} Win`, mk["1x2"].A.prob, mo.A || null],
+    ];
+    let best = null;
+    cands.forEach(([mkt, code, sel, prob, mktOd]) => {
+      if (prob >= 0.70 && (!best || prob > best.prob)) {
+        best = { mkt, code, sel, prob, mktOd };
+      }
+    });
+    if (best) {
+      safeLegs.push({
+        fixture_id: p.id, date: p.date, time: p.time,
+        league: p.league, league_name: p.league_name, home: p.home, away: p.away,
+        match: `${p.home} vs ${p.away}`,
+        market: best.mkt, code: best.code, selection: best.sel,
+        prob_pct: Number((best.prob * 100).toFixed(1)),
+        fair_odds: Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
+        odds: best.mktOd || Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
+        has_market_odds: best.mktOd !== null,
+      });
+    }
+  });
+
+  singles.sort((a, b) => b.ev_pct - a.ev_pct);
+  safeLegs.sort((a, b) => b.prob_pct - a.prob_pct);
+
+  const buildT = (title, legs) => {
+    const combProb = legs.reduce((a, l) => a * (l.prob_pct / 100), 1);
+    return {
+      title,
+      legs_count: legs.length,
+      combined_prob_pct: Number((combProb * 100).toFixed(1)),
+      breakeven_odds: Number((1 / Math.max(0.01, combProb)).toFixed(2)),
+      items: legs.map((lg) => ({
+        fixture_id: lg.fixture_id, match: lg.match, league: lg.league_name,
+        market: lg.market, selection: lg.selection, prob_pct: lg.prob_pct,
+        fair_odds: lg.fair_odds, odds: lg.odds,
+      })),
+    };
+  };
+
+  const tickets = [];
+  if (safeLegs.length >= 2) tickets.push(buildT("2-Game Safe Slip", safeLegs.slice(0, 2)));
+  if (safeLegs.length >= 3) tickets.push(buildT("3-Game Balanced Slip", safeLegs.slice(0, 3)));
+  if (safeLegs.length >= 4) tickets.push(buildT("4-Game Weekend Slip", safeLegs.slice(0, 4)));
+
+  state.sportybet = { singles: singles.slice(0, 20), safe_legs: safeLegs.slice(0, 25), suggested_tickets: tickets };
+}
+
+async function syncLiveWithESPN(silent = false) {
+  if (syncLiveWithESPN._busy) return;
+  syncLiveWithESPN._busy = true;
+  try {
+    if (!state.staticMode) {
+      const live = await apiGet("api/live");
+      state.upcoming = filterOutStaleMatches(live.upcoming || []);
+      state.recentResults = mergeStoredResults(live.recent_results || []);
+      state.picks = live.picks || state.picks;
+      state.sportybet = live.sportybet || state.sportybet;
+      renderAll();
+      if (!silent) {
+        toast(live.new_results_ingested > 0
+          ? `Updated live scores & moved ${live.new_results_ingested} finished game(s) to history`
+          : "Live games and schedule are up to date");
+      }
+      return;
+    }
+
+    // Static / GitHub Pages mode: query ESPN CORS API directly from browser
+    await ensureRatingsLoaded();
+    const slugs = state.espnSlugs || {};
+    const dateParams = [-1, 0, 1, 2, 3, 4, 5].map((off) => localIsoDate(off).replace(/-/g, ""));
+    const tasks = [];
+    Object.entries(slugs).forEach(([code, slug]) => {
+      dateParams.forEach((ds) => {
+        tasks.push(
+          fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/scoreboard?dates=${ds}`)
+            .then((r) => (r.ok ? r.json() : { events: [] }))
+            .then((d) => (d.events || []).map((ev) => ({ ev, code })))
+            .catch(() => [])
+        );
+      });
+    });
+
+    const batches = await Promise.all(tasks);
+    const seenIds = new Set();
+    const activeMap = new Map();
+    const finishedList = [];
+    const existingByMatch = new Map(state.upcoming.map((m) => [`${m.league}|${m.date}|${m.home}|${m.away}`, m]));
+    const today = localIsoDate(0);
+
+    batches.flat().forEach(({ ev, code }) => {
+      if (!ev || !ev.id || seenIds.has(ev.id)) return;
+      seenIds.add(ev.id);
+      const comp = (ev.competitions || [])[0];
+      if (!comp) return;
+      const comps = comp.competitors || [];
+      const hComp = comps.find((c) => c.homeAway === "home");
+      const aComp = comps.find((c) => c.homeAway === "away");
+      if (!hComp || !aComp) return;
+
+      const leagueTeams = state.teams[code] || Object.keys((state.ratings[code] || {}).teams || {});
+      const home = mapEspnTeamJS(hComp.team?.displayName || "", leagueTeams);
+      const away = mapEspnTeamJS(aComp.team?.displayName || "", leagueTeams);
+
+      const dtObj = new Date(ev.date || comp.date);
+      if (Number.isNaN(dtObj.getTime())) return;
+      const mDate = `${dtObj.getFullYear()}-${String(dtObj.getMonth() + 1).padStart(2, "0")}-${String(dtObj.getDate()).padStart(2, "0")}`;
+      const mTime = `${String(dtObj.getHours()).padStart(2, "0")}:${String(dtObj.getMinutes()).padStart(2, "0")}`;
+
+      const st = (ev.status?.type?.state || "pre").toLowerCase();
+      const clock = ev.status?.displayClock || "";
+      const stDetail = ev.status?.type?.shortDetail || "";
+      const hScore = hComp.score !== undefined && hComp.score !== "" ? Number(hComp.score) : null;
+      const aScore = aComp.score !== undefined && aComp.score !== "" ? Number(aComp.score) : null;
+
+      let oddsH = null, oddsD = null, oddsA = null;
+      if (comp.odds && comp.odds[0]?.moneyline) {
+        const ml = comp.odds[0].moneyline;
+        oddsH = americanToDecimalJS(ml.home?.close?.odds || ml.home?.open?.odds);
+        oddsD = americanToDecimalJS(ml.draw?.close?.odds || ml.draw?.open?.odds);
+        oddsA = americanToDecimalJS(ml.away?.close?.odds || ml.away?.open?.odds);
+      }
+
+      const key = `${code}|${mDate}|${home}|${away}`;
+      const existing = existingByMatch.get(key);
+
+      if (st === "post" && hScore !== null && aScore !== null) {
+        const pred = existing || buildPredictionFromRatings(code, home, away);
+        if (pred) {
+          finishedList.push({
+            league: code,
+            league_name: pred.league_name,
+            date: mDate,
+            time: mTime,
+            home,
+            away,
+            home_score: hScore,
+            away_score: aScore,
+            pick_label: pred.best_pick.label,
+            pick_code: pred.best_pick.code,
+            pick_prob_pct: pred.best_pick.prob_pct,
+            won: gradePick(pred.best_pick.code, hScore, aScore),
+          });
+        }
+        return;
+      }
+
+      if (st === "pre" && mDate < today) return;
+
+      const mergedOdds = existing ? { ...existing.market_odds } : {};
+      if (!mergedOdds.H && oddsH) mergedOdds.H = oddsH;
+      if (!mergedOdds.D && oddsD) mergedOdds.D = oddsD;
+      if (!mergedOdds.A && oddsA) mergedOdds.A = oddsA;
+
+      const pred = buildPredictionFromRatings(code, home, away, mergedOdds) || existing;
+      if (!pred) return;
+
+      activeMap.set(key, {
+        ...pred,
+        id: existing?.id || `${code}-${mDate}-${ev.id}`,
+        date: mDate,
+        time: mTime,
+        status: st,
+        status_detail: stDetail,
+        clock,
+        home_score: hScore,
+        away_score: aScore,
+        market_odds: mergedOdds,
+      });
+    });
+
+    // Keep any CSV-only future matches not marked finished
+    const finishedKeys = new Set(finishedList.map((r) => `${r.league}|${r.date}|${r.home}|${r.away}`));
+    const storedFinishedKeys = new Set(state.recentResults.map((r) => `${r.league}|${r.date}|${r.home}|${r.away}`));
+    existingByMatch.forEach((m, key) => {
+      if (!activeMap.has(key) && !finishedKeys.has(key) && !storedFinishedKeys.has(key) && m.date >= today) {
+        activeMap.set(key, m);
+      }
+    });
+
+    const newAdded = saveFinishedToLocalHistory(finishedList);
+    state.upcoming = Array.from(activeMap.values()).sort((a, b) => {
+      if ((a.status === "in") !== (b.status === "in")) return a.status === "in" ? -1 : 1;
+      return `${a.date} ${a.time} ${a.league}`.localeCompare(`${b.date} ${b.time} ${b.league}`);
+    });
+    rebuildDerivedPicks();
+    renderAll();
+
+    if (!silent) {
+      toast(newAdded > 0
+        ? `Updated live scores & moved ${newAdded} finished game(s) to history`
+        : "Live scores and upcoming games updated");
+    }
+  } catch (e) {
+    if (!silent) toast("Could not reach live scoreboard right now");
+    console.error(e);
+  } finally {
+    syncLiveWithESPN._busy = false;
+  }
+}
+
+/* ---------- Custom Compare Teams ---------- */
+async function loadPredictorTeams(league) {
+  try {
+    let teamList = state.teams[league];
+    if (!teamList) {
+      const data = await apiGet(`api/teams?league=${encodeURIComponent(league)}`);
+      teamList = data.teams;
+      state.teams[league] = teamList;
+    }
+    const opts = teamList.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    $("#pred-home").innerHTML = opts;
+    $("#pred-away").innerHTML = opts;
+    if (teamList.length > 1) {
+      $("#pred-home").selectedIndex = 0;
+      $("#pred-away").selectedIndex = 1;
+    }
+  } catch (e) {
+    toast("Could not load teams");
+  }
+}
+
 async function runCustomPrediction() {
   const league = $("#pred-league").value;
   const home = $("#pred-home").value;
   const away = $("#pred-away").value;
   if (home === away) {
-    toast("Choose two different teams");
+    toast("Please choose two different teams");
     return;
   }
   const container = $("#predictor-result");
-  container.innerHTML = `<div class="empty-state">Running Dixon-Coles &amp; Elo projection...</div>`;
+  container.innerHTML = `<div class="empty-state">Calculating match chances...</div>`;
   try {
-    const p = state.staticMode
-      ? await predictStatic(league, home, away)
-      : await apiGet(`api/predict?league=${encodeURIComponent(league)}&home=${encodeURIComponent(home)}&away=${encodeURIComponent(away)}`);
+    let p;
+    if (state.staticMode) {
+      await ensureRatingsLoaded();
+      p = buildPredictionFromRatings(league, home, away);
+    } else {
+      p = await apiGet(`api/predict?league=${encodeURIComponent(league)}&home=${encodeURIComponent(home)}&away=${encodeURIComponent(away)}`);
+    }
     const { html, marketRows } = buildDetailHTML(p, "pred");
     container.innerHTML = `<div style="display:flex; flex-direction:column; gap:16px;">${html}</div>`;
     wireDetailInteractions(container, p, marketRows);
@@ -892,137 +1352,75 @@ async function runCustomPrediction() {
   }
 }
 
-/* ---------- Standings Tab ---------- */
+/* ---------- Standings & Accuracy ---------- */
 async function loadStandings(league) {
   const tbody = $("#standings-tbody");
   try {
     let data = state.tables[league];
     if (!data) {
-      tbody.innerHTML = `<tr><td colspan="15" class="muted" style="text-align:center; padding:24px;">Loading table...</td></tr>`;
       data = await apiGet(`api/table?league=${encodeURIComponent(league)}`);
       state.tables[league] = data;
     }
     tbody.innerHTML = data.rows.map((r) => `
       <tr>
-        <td class="mono muted">${r.pos}</td>
+        <td class="muted tabular">${r.pos}</td>
         <td><strong>${esc(r.team)}</strong></td>
-        <td class="num mono">${r.p}</td>
-        <td class="num mono">${r.w}</td>
-        <td class="num mono">${r.d}</td>
-        <td class="num mono">${r.l}</td>
-        <td class="num mono">${r.gf}:${r.ga}</td>
-        <td class="num mono">${r.gd > 0 ? "+" : ""}${r.gd}</td>
-        <td class="num mono"><strong>${r.pts}</strong></td>
-        <td class="num mono">${r.elo}</td>
-        <td class="num mono ${r.attack >= 1.15 ? "text-emerald" : ""}">${r.attack}</td>
-        <td class="num mono ${r.defense <= 0.85 ? "text-emerald" : r.defense >= 1.2 ? "text-red" : ""}">${r.defense}</td>
-        <td class="num mono">${r.o25_pct}%</td>
-        <td class="num mono">${r.btts_pct}%</td>
+        <td class="num tabular">${r.p}</td>
+        <td class="num tabular">${r.w}</td>
+        <td class="num tabular">${r.d}</td>
+        <td class="num tabular">${r.l}</td>
+        <td class="num tabular">${r.gf}:${r.ga}</td>
+        <td class="num tabular">${r.gd > 0 ? "+" : ""}${r.gd}</td>
+        <td class="num tabular"><strong>${r.pts}</strong></td>
         <td><div class="form-strip">${formBadgesHTML(r.form)}</div></td>
       </tr>
     `).join("");
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="15" class="muted" style="text-align:center; padding:24px;">Failed to load standings.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center; padding:24px;">Could not load league table.</td></tr>`;
   }
 }
 
-/* ---------- Backtest Tab ---------- */
 async function loadBacktest() {
   try {
     const bt = state.backtest || await apiGet("api/backtest");
     state.backtest = bt;
-    $("#bt-subtitle").textContent = `${bt.period} · ${bt.matches_tested.toLocaleString()} out-of-sample matches across 12 leagues.`;
 
-    const vs = bt.value_summary;
     $("#bt-kpi-grid").innerHTML = `
-      <div class="bt-kpi"><span class="stat-label">1X2 Accuracy</span><div class="stat-value mono">${bt.acc_1x2}%</div><div class="sub">vs ${bt.baseline_home_acc}% always-home</div></div>
-      <div class="bt-kpi"><span class="stat-label">Double Chance</span><div class="stat-value mono text-emerald">${bt.acc_dc}%</div><div class="sub">Best 1X / X2 pick</div></div>
-      <div class="bt-kpi"><span class="stat-label">Over 1.5 Goals</span><div class="stat-value mono text-emerald">${bt.acc_o15}%</div><div class="sub">Threshold 50%</div></div>
-      <div class="bt-kpi"><span class="stat-label">Over/Under 2.5</span><div class="stat-value mono">${bt.acc_o25}%</div><div class="sub">Balanced goals line</div></div>
-      <div class="bt-kpi"><span class="stat-label">BTTS</span><div class="stat-value mono">${bt.acc_btts}%</div><div class="sub">Both teams to score</div></div>
-      <div class="bt-kpi"><span class="stat-label">Brier / Log-Loss</span><div class="stat-value mono" style="font-size:19px;">${bt.brier_score} / ${bt.log_loss}</div><div class="sub">Lower is sharper</div></div>
+      <div class="kpi-box"><div class="kpi-label">Matches Tested</div><div class="kpi-val">${bt.matches_tested.toLocaleString()}</div><div class="kpi-sub">${esc(bt.period)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Safe Pick (Win or Draw)</div><div class="kpi-val text-emerald">${bt.acc_dc}%</div><div class="kpi-sub">Double Chance accuracy</div></div>
+      <div class="kpi-box"><div class="kpi-label">At Least 2 Goals (O1.5)</div><div class="kpi-val text-emerald">${bt.acc_o15}%</div><div class="kpi-sub">Across 12 leagues</div></div>
+      <div class="kpi-box"><div class="kpi-label">Exact Match Winner</div><div class="kpi-val">${bt.acc_1x2}%</div><div class="kpi-sub">vs ${bt.baseline_home_acc}% picking home</div></div>
+      <div class="kpi-box"><div class="kpi-label">Over / Under 2.5 Goals</div><div class="kpi-val">${bt.acc_o25}%</div><div class="kpi-sub">Both Teams Score: ${bt.acc_btts}%</div></div>
     `;
 
-    // Calibration chart
-    $("#calibration-chart").innerHTML = bt.calibration.map((c) => `
-      <div class="cal-row">
-        <span class="mono muted">${c.range}</span>
-        <div class="cal-track" title="Predicted ${c.predicted}% · Actual ${c.actual}% (n=${c.n})">
-          <div class="cal-actual" style="width:${c.actual}%"></div>
-          <div class="cal-pred-mark" style="left:${c.predicted}%"></div>
-        </div>
-        <span class="mono small">${c.actual}% <span class="muted">(${c.predicted}%)</span></span>
-      </div>
-    `).join("") + `<div class="small muted" style="margin-top:6px;">Green bar = actual hit rate · White tick = model predicted probability</div>`;
-
-    // Equity curve SVG
-    renderEquitySVG(bt.equity_curve || []);
-
-    // Per-league table
     $("#bt-league-tbody").innerHTML = bt.by_league.map((l) => `
       <tr>
-        <td><strong>${esc(l.name)}</strong> <span class="muted small">(${l.league})</span></td>
-        <td class="num mono">${l.matches.toLocaleString()}</td>
-        <td class="num mono">${l.acc_1x2}%</td>
-        <td class="num mono">${l.acc_o25}%</td>
-        <td class="num mono">${l.acc_btts}%</td>
-        <td class="num mono text-emerald">${l.acc_dc}%</td>
-        <td class="num mono">${l.value_bets.toLocaleString()}</td>
-        <td class="num mono ${l.value_roi_pct >= 0 ? "text-emerald" : "text-red"}">${l.value_roi_pct >= 0 ? "+" : ""}${l.value_roi_pct}%</td>
+        <td><strong>${esc(l.name)}</strong></td>
+        <td class="num tabular">${l.matches.toLocaleString()}</td>
+        <td class="num tabular">${l.acc_1x2}%</td>
+        <td class="num tabular text-emerald">${l.acc_dc}%</td>
+        <td class="num tabular">${l.acc_o25}%</td>
       </tr>
     `).join("");
 
-    // Per-year table
     const yearBody = $("#bt-year-tbody");
     if (yearBody && bt.by_year) {
-      yearBody.innerHTML = bt.by_year.map((y) => `
+      yearBody.innerHTML = bt.by_year.slice().reverse().map((y) => `
         <tr>
-          <td class="mono"><strong>${y.year}</strong></td>
-          <td class="num mono">${y.matches.toLocaleString()}</td>
-          <td class="num mono">${y.acc_1x2}%</td>
-          <td class="num mono text-emerald">${y.acc_dc}%</td>
-          <td class="num mono">${y.acc_o25}%</td>
-          <td class="num mono">${y.value_bets.toLocaleString()}</td>
-          <td class="num mono ${y.value_roi_pct >= 0 ? "text-emerald" : "text-red"}">${y.value_roi_pct >= 0 ? "+" : ""}${y.value_roi_pct}%</td>
+          <td><strong>${y.year}</strong></td>
+          <td class="num tabular">${y.matches.toLocaleString()}</td>
+          <td class="num tabular">${y.acc_1x2}%</td>
+          <td class="num tabular text-emerald">${y.acc_dc}%</td>
+          <td class="num tabular">${y.acc_o25}%</td>
         </tr>
       `).join("");
     }
   } catch (e) {
-    toast("Failed to load backtest data");
+    toast("Failed to load accuracy stats");
   }
 }
 
-function renderEquitySVG(pts) {
-  const el = $("#equity-chart");
-  if (!pts.length) {
-    el.innerHTML = `<div class="empty-state">No curve data.</div>`;
-    return;
-  }
-  const w = 540, h = 210, pad = 28;
-  const vals = [0, ...pts.map((p) => p.pnl)];
-  const minV = Math.min(...vals);
-  const maxV = Math.max(...vals);
-  const range = Math.max(10, maxV - minV);
-  const sx = (i) => pad + (i / Math.max(1, pts.length - 1)) * (w - pad * 2);
-  const sy = (v) => pad + ((maxV - v) / range) * (h - pad * 2);
-  const zeroY = sy(0);
-  const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${sy(p.pnl).toFixed(1)}`).join(" ");
-  const last = pts[pts.length - 1];
-  const color = last.pnl >= 0 ? "#22c55e" : "#ef4444";
-
-  el.innerHTML = `
-    <svg viewBox="0 0 ${w} ${h}" width="100%" height="100%">
-      <line x1="${pad}" y1="${zeroY.toFixed(1)}" x2="${w - pad}" y2="${zeroY.toFixed(1)}" stroke="rgba(255,255,255,0.2)" stroke-dasharray="4 4" />
-      <path d="${d}" fill="none" stroke="${color}" stroke-width="2.2" />
-      <text x="${pad}" y="16" fill="#8fa399" font-size="11" font-family="JetBrains Mono">Max: ${maxV.toFixed(0)}u</text>
-      <text x="${w - pad}" y="16" text-anchor="end" fill="${color}" font-size="11" font-weight="700" font-family="JetBrains Mono">Final: ${last.pnl > 0 ? "+" : ""}${last.pnl}u</text>
-      <text x="${pad}" y="${h - 6}" fill="#64786e" font-size="10" font-family="JetBrains Mono">${pts[0].date}</text>
-      <text x="${w - pad}" y="${h - 6}" text-anchor="end" fill="#64786e" font-size="10" font-family="JetBrains Mono">${last.date}</text>
-    </svg>
-  `;
-}
-
-/* ---------- Slip Drawer ---------- */
+/* ---------- Slip Drawer & Saved Slips ---------- */
 function saveSlipLocal() {
   localStorage.setItem("pitchiq_slip", JSON.stringify(state.slip));
 }
@@ -1036,14 +1434,14 @@ function addToSlip(item) {
   state.slip.push(item);
   saveSlipLocal();
   renderSlip();
-  toast(`Added ${item.selection}`);
+  toast(`Added "${item.selection}" to your slip`);
 }
 
 function renderSlip() {
   $("#slip-count").textContent = state.slip.length;
   const wrap = $("#slip-items");
   if (!state.slip.length) {
-    wrap.innerHTML = `<div class="empty-state">No selections yet.<br/><span class="small">Click <strong>+ Slip</strong> on any pick or inside a match card.</span></div>`;
+    wrap.innerHTML = `<div class="empty-state">Your slip is empty.<br/><span class="small">Click <strong>+ Add to Slip</strong> on any match or ready-made ticket.</span></div>`;
     updateSlipTotals();
     return;
   }
@@ -1051,16 +1449,16 @@ function renderSlip() {
     <div class="slip-item">
       <div class="slip-item-top">
         <div>
-          <div class="small muted">${esc(it.match)} · ${esc(it.market)}</div>
+          <div class="small muted">${esc(it.match)}</div>
           <strong>${esc(it.selection)}</strong>
         </div>
-        <button class="btn-icon" style="width:24px;height:24px;font-size:11px;" data-rm-slip="${i}">✕</button>
+        <button class="btn-icon" style="width:26px;height:26px;" data-rm-slip="${i}" aria-label="Remove selection">×</button>
       </div>
       <div class="slip-item-controls">
-        <span class="mono muted">${it.prob_pct}% · Fair ${it.fair_odds}</span>
+        <span class="tabular muted">${it.prob_pct}% chance · Fair ${it.fair_odds}</span>
         <div style="display:flex;align-items:center;gap:6px;">
           <span class="small muted">Odds</span>
-          <input type="number" step="0.01" min="1.01" value="${it.odds}" class="mkt-odds-input" style="width:72px;" data-slip-odds="${i}" />
+          <input type="number" step="0.01" min="1.01" value="${it.odds}" class="mkt-odds-input" style="width:74px;" data-slip-odds="${i}" />
         </div>
       </div>
     </div>
@@ -1101,16 +1499,13 @@ function updateSlipTotals() {
   $("#slip-comb-prob").textContent = `${(combProb * 100).toFixed(1)}%`;
   $("#slip-return").textContent = `${cur}${(stake * combOdds).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
   const evEl = $("#slip-ev");
-  evEl.textContent = `${ev >= 0 ? "+" : ""}${ev.toFixed(1)}%`;
-  evEl.className = `mono ${ev >= 0 ? "text-emerald" : "text-red"}`;
+  evEl.textContent = !state.slip.length ? "—" : (ev >= 3 ? `Good (+${ev.toFixed(0)}%)` : (ev >= 0 ? "Fair" : `Low (${ev.toFixed(0)}%)`));
+  evEl.className = `tabular ${ev >= 0 ? "text-emerald" : "text-red"}`;
 }
 
 function readStaticSlips() {
-  try {
-    return JSON.parse(localStorage.getItem("pitchiq_saved_slips") || "[]");
-  } catch (_) {
-    return [];
-  }
+  try { return JSON.parse(localStorage.getItem("pitchiq_saved_slips") || "[]"); }
+  catch (_) { return []; }
 }
 
 function writeStaticSlips(slips) {
@@ -1119,19 +1514,18 @@ function writeStaticSlips(slips) {
 
 async function saveSlipToServer() {
   if (!state.slip.length) {
-    toast("Add at least one selection first");
+    toast("Add at least one game to your slip first");
     return;
   }
   const stake = parseFloat($("#slip-stake").value) || 0;
   const currency = $("#slip-currency").value || "₦";
   if (stake <= 0) {
-    toast("Enter a valid stake");
+    toast("Enter a valid stake amount");
     return;
   }
   try {
     if (state.staticMode) {
-      let combOdds = 1.0;
-      let combProb = 1.0;
+      let combOdds = 1.0, combProb = 1.0;
       state.slip.forEach((it) => {
         combOdds *= Math.max(1.01, Number(it.odds) || 1.01);
         combProb *= Math.max(0.01, Math.min(0.99, it.prob_pct / 100));
@@ -1158,14 +1552,13 @@ async function saveSlipToServer() {
     saveSlipLocal();
     renderSlip();
     $("#slip-drawer").hidden = true;
-    toast("Slip saved to tracker");
-    if (state.currentTab === "history") loadSavedSlips();
+    toast("Slip saved! Track it under Results & Stats.");
+    if (state.currentTab === "stats" && state.statsSubtab === "slips") loadSavedSlips();
   } catch (e) {
     toast("Could not save slip");
   }
 }
 
-/* ---------- Saved Slips Tab ---------- */
 async function loadSavedSlips() {
   try {
     const slips = state.staticMode ? readStaticSlips() : ((await apiGet("api/slips")).slips || []);
@@ -1176,36 +1569,35 @@ async function loadSavedSlips() {
     const pnl = returned - staked;
 
     $("#slips-summary").innerHTML = `
-      <div class="bt-kpi"><span class="stat-label">Saved Slips</span><div class="stat-value mono">${slips.length}</div></div>
-      <div class="bt-kpi"><span class="stat-label">Settled W / L</span><div class="stat-value mono">${won.length} / ${settled.length - won.length}</div></div>
-      <div class="bt-kpi"><span class="stat-label">Total Staked</span><div class="stat-value mono">${staked.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div></div>
-      <div class="bt-kpi"><span class="stat-label">Net P&amp;L</span><div class="stat-value mono ${pnl >= 0 ? "text-emerald" : "text-red"}">${pnl >= 0 ? "+" : ""}${pnl.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Saved Slips</div><div class="kpi-val">${slips.length}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Won / Lost</div><div class="kpi-val">${won.length} / ${settled.length - won.length}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Total Staked</div><div class="kpi-val">${staked.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Profit / Loss</div><div class="kpi-val ${pnl >= 0 ? "text-emerald" : "text-red"}">${pnl >= 0 ? "+" : ""}${pnl.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div></div>
     `;
 
     const listEl = $("#saved-slips-list");
     if (!slips.length) {
-      listEl.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No saved slips yet. Add selections to your Slip and click <strong>Save to Tracker</strong>.</div>`;
+      listEl.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No saved slips yet. Add picks to your Slip and click <strong>Save Slip</strong>.</div>`;
       return;
     }
 
     listEl.innerHTML = slips.map((s) => `
       <div class="saved-slip-card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="mono small muted">#${s.id} · ${s.created_at}</span>
-          <span class="conf-badge ${s.status === "won" ? "conf-high" : s.status === "lost" ? "" : "conf-medium"}" style="${s.status === "lost" ? "background:var(--red-dim);color:var(--red);" : ""}">${s.status.toUpperCase()}</span>
+          <span class="small muted tabular">#${s.id} · ${s.created_at}</span>
+          <span class="conf-badge ${s.status === "won" ? "conf-high" : s.status === "lost" ? "" : "conf-medium"}" style="${s.status === "lost" ? "background:var(--red-dim);color:#fca5a5;" : ""}">${s.status.toUpperCase()}</span>
         </div>
         <div style="display:flex; flex-direction:column; gap:5px;">
-          ${s.items.map((it) => `<div style="font-size:12.5px; display:flex; justify-content:space-between; gap:8px;"><span><strong>${esc(it.selection)}</strong> <span class="muted small">(${esc(it.match)})</span></span><span class="mono">${Number(it.odds).toFixed(2)}</span></div>`).join("")}
+          ${s.items.map((it) => `<div style="font-size:13px; display:flex; justify-content:space-between; gap:8px;"><span><strong>${esc(it.selection)}</strong> <span class="muted small">(${esc(it.match)})</span></span><span class="tabular">${Number(it.odds).toFixed(2)}</span></div>`).join("")}
         </div>
-        <div style="display:flex; justify-content:space-between; font-size:12px; padding-top:8px; border-top:1px solid var(--border);">
-          <span class="mono">Stake: ${esc(s.currency)}${s.stake}</span>
-          <span class="mono">Odds: ${s.combined_odds}</span>
-          <span class="mono text-emerald">Ret: ${esc(s.currency)}${s.potential_return}</span>
+        <div style="display:flex; justify-content:space-between; font-size:13px; padding-top:8px; border-top:1px solid var(--border);">
+          <span class="tabular">Stake: ${esc(s.currency)}${s.stake}</span>
+          <span class="tabular">Odds: ${s.combined_odds}</span>
+          <span class="tabular text-emerald">Payout: ${esc(s.currency)}${s.potential_return}</span>
         </div>
         <div style="display:flex; gap:6px; justify-content:flex-end;">
-          <button class="btn-mini" data-status-slip="${s.id}" data-status="won">Won</button>
-          <button class="btn-mini" data-status-slip="${s.id}" data-status="lost">Lost</button>
-          <button class="btn-mini" data-status-slip="${s.id}" data-status="void">Void</button>
+          <button class="btn-mini" data-status-slip="${s.id}" data-status="won">Mark Won</button>
+          <button class="btn-mini" data-status-slip="${s.id}" data-status="lost">Mark Lost</button>
           <button class="btn-mini" style="color:var(--red);" data-del-slip="${s.id}">Delete</button>
         </div>
       </div>
@@ -1214,14 +1606,11 @@ async function loadSavedSlips() {
     listEl.querySelectorAll("[data-status-slip]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (state.staticMode) {
-          const updated = readStaticSlips().map((s) =>
-            s.id === btn.dataset.statusSlip ? { ...s, status: btn.dataset.status } : s
-          );
-          writeStaticSlips(updated);
+          writeStaticSlips(readStaticSlips().map((s) => (s.id === btn.dataset.statusSlip ? { ...s, status: btn.dataset.status } : s)));
         } else {
           await apiSend(`api/slips/${btn.dataset.statusSlip}`, "PATCH", { status: btn.dataset.status });
         }
-        toast(`Marked as ${btn.dataset.status.toUpperCase()}`);
+        toast(`Marked slip as ${btn.dataset.status.toUpperCase()}`);
         loadSavedSlips();
       });
     });
@@ -1242,30 +1631,16 @@ async function loadSavedSlips() {
   }
 }
 
-/* ---------- Refresh Data ---------- */
-async function refreshData() {
+/* ---------- Refresh Button ---------- */
+async function refreshData(silent = false) {
   const btn = $("#btn-refresh");
   btn.disabled = true;
-  btn.querySelector("span:last-child").textContent = "Updating...";
+  btn.querySelector("span").textContent = "Checking...";
   try {
-    if (state.staticMode) {
-      state.backtest = null;
-      state.ratings = null;
-      await init(true);
-      toast("Synced latest GitHub Pages build (auto-updated daily)");
-    } else {
-      const res = await apiSend("api/refresh", "POST");
-      toast(`Refreshed ${res.leagues_refreshed} leagues · ${res.upcoming_count} fixtures`);
-      state.backtest = null;
-      await init();
-    }
-    if (state.currentTab === "backtest") loadBacktest();
-    if (state.currentTab === "tables") loadStandings($("#table-league").value);
-  } catch (e) {
-    toast("Refresh failed — keeping existing data");
+    await syncLiveWithESPN(silent);
   } finally {
     btn.disabled = false;
-    btn.querySelector("span:last-child").textContent = "Refresh Data";
+    btn.querySelector("span").textContent = "Check Live Games";
   }
 }
 

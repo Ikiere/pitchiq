@@ -121,6 +121,13 @@ class MatchRecord:
     bfe_a: Optional[float] = None
     bfe_o25: Optional[float] = None
     bfe_u25: Optional[float] = None
+    status: str = "pre"  # pre | in
+    status_detail: str = ""
+    clock: str = ""
+    home_score: Optional[int] = None
+    away_score: Optional[int] = None
+    kickoff_iso: str = ""
+    source: str = "csv"
 
 
 @dataclass
@@ -145,6 +152,13 @@ class Fixture:
     bfe_a: Optional[float] = None
     bfe_o25: Optional[float] = None
     bfe_u25: Optional[float] = None
+    status: str = "pre"  # pre | in
+    status_detail: str = ""
+    clock: str = ""
+    home_score: Optional[int] = None
+    away_score: Optional[int] = None
+    kickoff_iso: str = ""
+    source: str = "csv"
 
 
 def _poisson_pmf(k: int, lam: float) -> float:
@@ -819,8 +833,48 @@ class LeagueModel:
         }
 
 
+def _season_for_date(d: dt.date) -> str:
+    start_year = d.year if d.month >= 7 else d.year - 1
+    return f"{start_year % 100:02d}{(start_year + 1) % 100:02d}"
+
+
+def grade_pick(code: str, fthg: int, ftag: int) -> Optional[bool]:
+    """Return True if pick code won, False if lost, None if unknown."""
+    tot = fthg + ftag
+    if code == "H":
+        return fthg > ftag
+    if code == "D":
+        return fthg == ftag
+    if code == "A":
+        return ftag > fthg
+    if code == "1X":
+        return fthg >= ftag
+    if code == "X2":
+        return ftag >= fthg
+    if code == "12":
+        return fthg != ftag
+    if code == "O1.5":
+        return tot >= 2
+    if code == "O2.5":
+        return tot >= 3
+    if code == "U2.5":
+        return tot <= 2
+    if code == "U3.5":
+        return tot <= 3
+    if code == "Yes":
+        return fthg > 0 and ftag > 0
+    if code == "No":
+        return fthg == 0 or ftag == 0
+    if code == "DNB_H":
+        return None if fthg == ftag else fthg > ftag
+    if code == "DNB_A":
+        return None if fthg == ftag else ftag > fthg
+    return None
+
+
 def load_all_matches() -> Dict[str, List[MatchRecord]]:
     by_league: Dict[str, List[MatchRecord]] = defaultdict(list)
+    seen_keys: set[Tuple[str, str, str, str]] = set()
     for code in LEAGUE_META:
         for season in SEASONS:
             path = os.path.join(DATA_DIR, f"{code}_{season}.csv")
@@ -872,29 +926,125 @@ def load_all_matches() -> Dict[str, List[MatchRecord]]:
                         bfe_u25=_to_float(row.get("BFE<2.5")),
                     )
                     by_league[code].append(rec)
+                    seen_keys.add((code, d.isoformat(), home, away))
+
+    # Merge any newly completed live results not yet published in football-data CSVs
+    live_path = os.path.join(DATA_DIR, "live_results.json")
+    if os.path.exists(live_path):
+        try:
+            with open(live_path, "r", encoding="utf-8") as f:
+                live_rows = json.load(f)
+            if isinstance(live_rows, list):
+                for lr in live_rows:
+                    code = (lr.get("league") or "").strip()
+                    home = (lr.get("home") or "").strip()
+                    away = (lr.get("away") or "").strip()
+                    d = _parse_date(lr.get("date") or "")
+                    fthg = _to_int(lr.get("fthg"))
+                    ftag = _to_int(lr.get("ftag"))
+                    if code not in LEAGUE_META or not home or not away or d is None or fthg is None or ftag is None:
+                        continue
+                    key = (code, d.isoformat(), home, away)
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    ftr = "H" if fthg > ftag else ("D" if fthg == ftag else "A")
+                    by_league[code].append(
+                        MatchRecord(
+                            league=code,
+                            season=_season_for_date(d),
+                            date=d,
+                            time=(lr.get("time") or "").strip(),
+                            home=home,
+                            away=away,
+                            fthg=fthg,
+                            ftag=ftag,
+                            ftr=ftr,
+                            avg_h=_to_float(lr.get("odds_h")),
+                            avg_d=_to_float(lr.get("odds_d")),
+                            avg_a=_to_float(lr.get("odds_a")),
+                        )
+                    )
+        except Exception:
+            pass
+
     for code in by_league:
         by_league[code].sort(key=lambda m: (m.date, m.time))
     return dict(by_league)
 
 
-def load_fixtures() -> List[Fixture]:
+def load_fixtures(matches_by_league: Optional[Dict[str, List[MatchRecord]]] = None) -> List[Fixture]:
+    today = dt.date.today()
+    played_keys: set[Tuple[str, str, str, str]] = set()
+    if matches_by_league:
+        for code, mlist in matches_by_league.items():
+            for m in mlist[-200:]:
+                played_keys.add((code, m.date.isoformat(), m.home, m.away))
+
+    by_key: Dict[Tuple[str, str, str, str], Fixture] = {}
+
+    # 1. Load live/upcoming ESPN active schedule first
+    espn_active_path = os.path.join(DATA_DIR, "espn_active.json")
+    if os.path.exists(espn_active_path):
+        try:
+            with open(espn_active_path, "r", encoding="utf-8") as f:
+                espn_rows = json.load(f)
+            if isinstance(espn_rows, list):
+                for row in espn_rows:
+                    div = (row.get("league") or "").strip()
+                    home = (row.get("home") or "").strip()
+                    away = (row.get("away") or "").strip()
+                    d = _parse_date(row.get("date") or "")
+                    st = (row.get("status") or "pre").lower()
+                    if div not in LEAGUE_META or not home or not away or d is None:
+                        continue
+                    if st == "post" or (div, d.isoformat(), home, away) in played_keys:
+                        continue
+                    if st == "pre" and d < today:
+                        continue
+                    key = (div, d.isoformat(), home, away)
+                    by_key[key] = Fixture(
+                        id=f"{div}-{d.isoformat()}-{row.get('espn_id') or home}",
+                        league=div,
+                        date=d,
+                        time=(row.get("time") or "").strip(),
+                        home=home,
+                        away=away,
+                        referee="",
+                        odds_h=_to_float(row.get("odds_h")),
+                        odds_d=_to_float(row.get("odds_d")),
+                        odds_a=_to_float(row.get("odds_a")),
+                        status=st,
+                        status_detail=(row.get("status_detail") or "").strip(),
+                        clock=(row.get("clock") or "").strip(),
+                        home_score=_to_int(row.get("home_score")),
+                        away_score=_to_int(row.get("away_score")),
+                        kickoff_iso=(row.get("kickoff_iso") or "").strip(),
+                        source="espn",
+                    )
+        except Exception:
+            pass
+
+    # 2. Merge football-data.co.uk fixtures.csv (filtering out stale/finished dates & enriching odds)
     path = os.path.join(DATA_DIR, "fixtures.csv")
-    if not os.path.exists(path):
-        return []
-    fixtures: List[Fixture] = []
-    with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
-        reader = csv.DictReader(f)
-        for i, row in enumerate(reader):
-            div = (row.get("Div") or "").strip()
-            home = (row.get("HomeTeam") or "").strip()
-            away = (row.get("AwayTeam") or "").strip()
-            d = _parse_date(row.get("Date") or "")
-            if not div or not home or not away or d is None:
-                continue
-            if div not in LEAGUE_META:
-                continue
-            fixtures.append(
-                Fixture(
+    if os.path.exists(path):
+        with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:
+            reader = csv.DictReader(f)
+            for i, row in enumerate(reader):
+                div = (row.get("Div") or "").strip()
+                home = (row.get("HomeTeam") or "").strip()
+                away = (row.get("AwayTeam") or "").strip()
+                d = _parse_date(row.get("Date") or "")
+                if not div or not home or not away or d is None:
+                    continue
+                if div not in LEAGUE_META:
+                    continue
+                key = (div, d.isoformat(), home, away)
+                if key in played_keys:
+                    continue
+                if d < today and key not in by_key:
+                    continue
+                fx = Fixture(
                     id=f"{div}-{d.isoformat()}-{i}",
                     league=div,
                     date=d,
@@ -915,9 +1065,31 @@ def load_fixtures() -> List[Fixture]:
                     bfe_a=_to_float(row.get("BFEA")),
                     bfe_o25=_to_float(row.get("BFE>2.5")),
                     bfe_u25=_to_float(row.get("BFE<2.5")),
+                    status="pre",
+                    status_detail="Scheduled",
+                    source="csv",
                 )
-            )
-    fixtures.sort(key=lambda x: (x.date, x.time, x.league, x.home))
+                if key in by_key:
+                    existing = by_key[key]
+                    existing.referee = existing.referee or fx.referee
+                    existing.odds_h = fx.odds_h or existing.odds_h
+                    existing.odds_d = fx.odds_d or existing.odds_d
+                    existing.odds_a = fx.odds_a or existing.odds_a
+                    existing.odds_o25 = fx.odds_o25 or existing.odds_o25
+                    existing.odds_u25 = fx.odds_u25 or existing.odds_u25
+                    existing.b365_h = fx.b365_h
+                    existing.b365_d = fx.b365_d
+                    existing.b365_a = fx.b365_a
+                    existing.bfe_h = fx.bfe_h
+                    existing.bfe_d = fx.bfe_d
+                    existing.bfe_a = fx.bfe_a
+                    existing.bfe_o25 = fx.bfe_o25
+                    existing.bfe_u25 = fx.bfe_u25
+                else:
+                    by_key[key] = fx
+
+    fixtures = list(by_key.values())
+    fixtures.sort(key=lambda x: (x.status != "in", x.date, x.time, x.league, x.home))
     return fixtures
 
 
@@ -937,11 +1109,22 @@ def run_backtest(
     Refits league models every 21 days with warm-start and zero look-ahead bias.
     """
     sig = _backtest_signature(matches_by_league)
+    cur_total = sum(len(v) for v in matches_by_league.values())
     if use_cache and os.path.exists(BACKTEST_CACHE_PATH):
         try:
             with open(BACKTEST_CACHE_PATH, "r", encoding="utf-8") as f:
                 cached = json.load(f)
-            if cached.get("signature") == sig and isinstance(cached.get("result"), dict):
+            cached_sig = str(cached.get("signature") or "")
+            cached_parts = cached_sig.split("|")
+            if cached_sig == sig and isinstance(cached.get("result"), dict):
+                return cached["result"]
+            if (
+                len(cached_parts) >= 3
+                and cached_parts[0] == MODEL_VERSION
+                and int(cached_parts[1]) == len(matches_by_league)
+                and abs(cur_total - int(cached_parts[2])) < 250
+                and isinstance(cached.get("result"), dict)
+            ):
                 return cached["result"]
         except Exception:
             pass
@@ -1215,9 +1398,9 @@ class PitchIQEngine:
         self.seasons_loaded: int = 0
         self.history_span: str = ""
 
-    def load_and_train(self, use_backtest_cache: bool = True) -> None:
+    def load_and_train(self, use_backtest_cache: bool = True, skip_backtest: bool = False) -> None:
         self.matches_by_league = load_all_matches()
-        self.fixtures = load_fixtures()
+        self.fixtures = load_fixtures(self.matches_by_league)
         today = dt.date.today()
         self.models = {}
         self.total_matches = 0
@@ -1246,7 +1429,8 @@ class PitchIQEngine:
         else:
             self.history_span = "No historical data"
 
-        self.backtest = run_backtest(self.matches_by_league, use_cache=use_backtest_cache)
+        if not skip_backtest or not self.backtest:
+            self.backtest = run_backtest(self.matches_by_league, use_cache=use_backtest_cache)
         self.last_updated = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     def get_leagues_summary(self) -> List[Dict[str, Any]]:
@@ -1297,6 +1481,13 @@ class PitchIQEngine:
             p["date"] = fx.date.isoformat()
             p["time"] = fx.time
             p["referee"] = fx.referee
+            p["status"] = fx.status
+            p["status_detail"] = fx.status_detail
+            p["clock"] = fx.clock
+            p["home_score"] = fx.home_score
+            p["away_score"] = fx.away_score
+            p["kickoff_iso"] = fx.kickoff_iso
+            p["source"] = fx.source
             p["market_odds"] = {
                 "H": fx.odds_h, "D": fx.odds_d, "A": fx.odds_a,
                 "O25": fx.odds_o25, "U25": fx.odds_u25,
@@ -1362,6 +1553,40 @@ class PitchIQEngine:
         value_list.sort(key=lambda x: (x.get("sharp_aligned", True), x["ev_pct"]), reverse=True)
         high_prob_list.sort(key=lambda x: x["prob_pct"], reverse=True)
         return {"value_picks": value_list[:35], "high_probability": high_prob_list[:30]}
+
+    def get_recent_results(self, days: int = 3, limit: int = 24) -> List[Dict[str, Any]]:
+        """Return recently completed matches (with final score and whether PitchIQ's lean won)."""
+        cutoff = dt.date.today() - dt.timedelta(days=days)
+        recent: List[MatchRecord] = []
+        for matches in self.matches_by_league.values():
+            for m in reversed(matches):
+                if m.date < cutoff:
+                    break
+                recent.append(m)
+        recent.sort(key=lambda m: (m.date, m.time), reverse=True)
+        out: List[Dict[str, Any]] = []
+        for m in recent[:limit]:
+            model = self.models.get(m.league)
+            if not model:
+                continue
+            pred = model.predict(m.home, m.away)
+            best = pred["best_pick"]
+            won = grade_pick(best["code"], m.fthg, m.ftag)
+            out.append({
+                "league": m.league,
+                "league_name": LEAGUE_META.get(m.league, {}).get("name", m.league),
+                "date": m.date.isoformat(),
+                "time": m.time,
+                "home": m.home,
+                "away": m.away,
+                "home_score": m.fthg,
+                "away_score": m.ftag,
+                "pick_label": best["label"],
+                "pick_code": best["code"],
+                "pick_prob_pct": best["prob_pct"],
+                "won": won,
+            })
+        return out
 
     def get_sportybet_recommendations(self) -> Dict[str, Any]:
         """

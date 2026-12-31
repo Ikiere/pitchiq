@@ -1,10 +1,14 @@
 """Download historical CSV data and upcoming fixtures from football-data.co.uk."""
+import json
 import os
 import sys
 import urllib.request
 
+import espn_sync
+
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
+ESPN_ACTIVE_PATH = os.path.join(DATA_DIR, "espn_active.json")
 
 LEAGUES = {
     "E0": "Premier League",
@@ -75,6 +79,26 @@ def main():
     print(
         f"Done. Downloaded {ok_count} CSVs "
         f"(kept {skipped_cached} cached historical CSVs across {len(SEASONS)} seasons)."
+    )
+
+    print("Syncing live & upcoming schedule from ESPN...")
+    known_teams = {}
+    import csv
+    for code in LEAGUES:
+        p = os.path.join(DATA_DIR, f"{code}_{CURRENT_SEASON}.csv")
+        if os.path.exists(p):
+            try:
+                with open(p, encoding="utf-8-sig", errors="replace", newline="") as f:
+                    known_teams[code] = sorted({r.get("HomeTeam", "").strip() for r in csv.DictReader(f) if r.get("HomeTeam")})
+            except Exception:
+                pass
+    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known_teams)
+    with open(ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
+        json.dump(espn_data["active"], f, indent=2)
+    added = espn_sync.ingest_finished_matches(espn_data["finished"])
+    print(
+        f"  OK ESPN active: {len(espn_data['active'])} matches, "
+        f"finished synced: {len(espn_data['finished'])} ({added} new added to history)."
     )
 
 

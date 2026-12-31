@@ -10,8 +10,10 @@ from engine import (
     compute_markets,
     devig_odds,
     evaluate_odds,
+    grade_pick,
     run_backtest,
 )
+from espn_sync import american_to_decimal, map_espn_team
 from server import app
 
 
@@ -134,6 +136,17 @@ class EngineMathTests(unittest.TestCase):
         self.assertGreater(bt["matches_tested"], 50)
         self.assertGreater(bt["acc_dc"], bt["acc_1x2"])
         self.assertGreater(len(bt["by_year"]), 0)
+
+    def test_espn_mapping_odds_and_pick_grading(self):
+        self.assertEqual(map_espn_team("Brighton & Hove Albion", ["Brighton", "Arsenal"]), "Brighton")
+        self.assertEqual(map_espn_team("Manchester United", ["Man United", "Man City"]), "Man United")
+        self.assertEqual(map_espn_team("Internazionale", ["Inter", "Milan"]), "Inter")
+        self.assertEqual(american_to_decimal("-125"), 1.8)
+        self.assertEqual(american_to_decimal("+290"), 3.9)
+        self.assertTrue(grade_pick("1X", 1, 1))
+        self.assertFalse(grade_pick("1X", 0, 2))
+        self.assertTrue(grade_pick("O1.5", 2, 0))
+        self.assertIsNone(grade_pick("DNB_H", 1, 1))
 
 
 class ServerIntegrationTests(unittest.TestCase):

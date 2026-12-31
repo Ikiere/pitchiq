@@ -7,6 +7,7 @@ import shutil
 from collections import defaultdict
 from typing import Any, Dict, List
 
+import espn_sync
 from engine import CURRENT_SEASON, LEAGUE_META, PitchIQEngine
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -122,6 +123,7 @@ def export_bundle(out_dir: str = DIST_DIR) -> Dict[str, Any]:
             },
         },
         "upcoming": upcoming,
+        "recent_results": engine.get_recent_results(),
         "picks": engine.get_top_value_picks(),
         "sportybet": engine.get_sportybet_recommendations(),
         "teams": teams,
@@ -135,7 +137,15 @@ def export_bundle(out_dir: str = DIST_DIR) -> Dict[str, Any]:
 
     ratings_path = os.path.join(api_dir, "ratings.json")
     with open(ratings_path, "w", encoding="utf-8") as f:
-        json.dump({"leagues": ratings_leagues}, f, separators=(",", ":"))
+        json.dump(
+            {
+                "leagues": ratings_leagues,
+                "espn_slugs": espn_sync.ESPN_LEAGUE_SLUGS,
+                "team_aliases": espn_sync.TEAM_ALIASES,
+            },
+            f,
+            separators=(",", ":"),
+        )
 
     return {
         "out_dir": out_dir,

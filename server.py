@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import download_data
-from engine import CURRENT_SEASON, DATA_DIR, LEAGUE_META, PitchIQEngine, evaluate_odds
+import espn_sync
+from engine import CURRENT_SEASON, DATA_DIR, LEAGUE_META, PitchIQEngine, evaluate_odds, load_fixtures
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -126,11 +127,38 @@ def api_bootstrap() -> Dict[str, Any]:
                 },
             },
             "upcoming": upcoming,
+            "recent_results": engine.get_recent_results(),
             "picks": engine.get_top_value_picks(),
             "sportybet": engine.get_sportybet_recommendations(),
             "teams": teams,
             "tables": tables,
             "backtest": engine.backtest,
+        }
+
+
+@app.get("/api/live")
+def api_live() -> Dict[str, Any]:
+    with engine_lock:
+        known = {code: m.teams for code, m in engine.models.items()}
+    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=7)
+    with open(download_data.ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
+        json.dump(espn_data["active"], f, indent=2)
+    added = espn_sync.ingest_finished_matches(espn_data["finished"])
+    with engine_lock:
+        if added > 0:
+            engine.load_and_train(use_backtest_cache=True, skip_backtest=True)
+        else:
+            engine.fixtures = load_fixtures(engine.matches_by_league)
+            engine.last_updated = time.strftime("%Y-%m-%d %H:%M")
+        return {
+            "ok": True,
+            "new_results_ingested": added,
+            "total_matches": engine.total_matches,
+            "last_updated": engine.last_updated,
+            "upcoming": engine.get_upcoming_predictions(),
+            "recent_results": engine.get_recent_results(),
+            "picks": engine.get_top_value_picks(),
+            "sportybet": engine.get_sportybet_recommendations(),
         }
 
 
@@ -293,10 +321,17 @@ def api_refresh() -> Dict[str, Any]:
         if download_data.fetch(url, dest):
             updated += 1
     with engine_lock:
-        engine.load_and_train()
+        known = {code: m.teams for code, m in engine.models.items()}
+    espn_data = espn_sync.fetch_espn_window(known_teams_by_league=known, days_back=2, days_ahead=7)
+    with open(download_data.ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
+        json.dump(espn_data["active"], f, indent=2)
+    added = espn_sync.ingest_finished_matches(espn_data["finished"])
+    with engine_lock:
+        engine.load_and_train(use_backtest_cache=True)
         return {
             "ok": True,
             "leagues_refreshed": updated,
+            "new_results_ingested": added,
             "upcoming_count": len(engine.fixtures),
             "total_matches": engine.total_matches,
             "seasons_loaded": engine.seasons_loaded,
