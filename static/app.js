@@ -19,9 +19,11 @@ const state = {
   statsSubtab: "results",
   timeFilter: "all",
   picksMode: "all",
+  picksTimeFilter: "all",
   matchesPage: 1,
   picksPage: 1,
   resultsPage: 1,
+  lastRenderedDay: "",
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
 };
 
@@ -252,16 +254,25 @@ async function init(cacheBust = false) {
     state.backtest = boot.backtest || null;
 
     if (!state.upcoming.length && state.staticMode) {
-      // Rebuild sportybet from active upcoming matches
       rebuildDerivedPicks();
     }
+    state.lastRenderedDay = localIsoDate(0);
 
     renderAll();
 
     // Immediately sync live games & new fixtures from ESPN, then auto-poll every 60s
     syncLiveWithESPN(true);
     if (!init._poller) {
-      init._poller = setInterval(() => syncLiveWithESPN(true), 60000);
+      init._poller = setInterval(() => {
+        const curDay = localIsoDate(0);
+        if (state.lastRenderedDay && curDay !== state.lastRenderedDay) {
+          state.lastRenderedDay = curDay;
+          state.matchesPage = 1;
+          state.picksPage = 1;
+          initAgeGate();
+        }
+        syncLiveWithESPN(true);
+      }, 60000);
     }
   } catch (e) {
     toast("Could not load match data");
@@ -343,6 +354,9 @@ function renderAll() {
   populateLeagueSelectors();
   renderMatches();
   renderRecentStrip();
+  if (state.upcoming.length) {
+    rebuildDerivedPicks();
+  }
   renderSportyBetTickets();
   renderPicks();
   renderFullResults();
@@ -370,6 +384,36 @@ function bindEvents() {
       renderMatches();
     });
   });
+
+  $$("#picks-time-filter .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#picks-time-filter .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.picksTimeFilter = btn.dataset.ptime;
+      state.picksPage = 1;
+      if (state.upcoming.length) rebuildDerivedPicks();
+      renderSportyBetTickets();
+      renderPicks();
+    });
+  });
+
+  if ($("#picks-league")) {
+    $("#picks-league").addEventListener("change", () => {
+      state.picksPage = 1;
+      if (state.upcoming.length) rebuildDerivedPicks();
+      renderSportyBetTickets();
+      renderPicks();
+    });
+  }
+
+  if ($("#picks-search")) {
+    $("#picks-search").addEventListener("input", () => {
+      state.picksPage = 1;
+      if (state.upcoming.length) rebuildDerivedPicks();
+      renderSportyBetTickets();
+      renderPicks();
+    });
+  }
 
   $$("#picks-mode .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -472,19 +516,24 @@ function renderHeaderStatus() {
 }
 
 function populateLeagueSelectors() {
-  const filterEl = $("#filter-league");
-  const prevFilter = filterEl.value || "ALL";
   const counts = {};
   state.upcoming.forEach((m) => { counts[m.league] = (counts[m.league] || 0) + 1; });
 
-  filterEl.innerHTML = `<option value="ALL">All Leagues (${state.upcoming.length})</option>`;
-  state.leagues.forEach((l) => {
-    const cnt = counts[l.code] || 0;
-    if (cnt > 0) {
-      filterEl.innerHTML += `<option value="${l.code}">${esc(l.name)} (${cnt})</option>`;
-    }
-  });
-  filterEl.value = Array.from(filterEl.options).some((o) => o.value === prevFilter) ? prevFilter : "ALL";
+  const fillLeagueFilter = (el) => {
+    if (!el) return;
+    const prev = el.value || "ALL";
+    el.innerHTML = `<option value="ALL">All Leagues (${state.upcoming.length})</option>`;
+    state.leagues.forEach((l) => {
+      const cnt = counts[l.code] || 0;
+      if (cnt > 0) {
+        el.innerHTML += `<option value="${l.code}">${esc(l.name)} (${cnt})</option>`;
+      }
+    });
+    el.value = Array.from(el.options).some((o) => o.value === prev) ? prev : "ALL";
+  };
+
+  fillLeagueFilter($("#filter-league"));
+  fillLeagueFilter($("#picks-league"));
 
   const predEl = $("#pred-league");
   const tblEl = $("#table-league");
@@ -495,6 +544,28 @@ function populateLeagueSelectors() {
     predEl.value = "E0";
     tblEl.value = "E0";
   }
+}
+
+function fixtureDayTier(m, today = localIsoDate(0), tomorrow = localIsoDate(1)) {
+  if (m.status === "in") return 3;
+  if (m.date === today) return 2;
+  if (m.date === tomorrow) return 1;
+  return 0;
+}
+
+function matchesTimingFilter(m, mode, today = localIsoDate(0), tomorrow = localIsoDate(1)) {
+  if (mode === "live") return m.status === "in";
+  if (mode === "today") return m.status === "in" || m.date === today;
+  if (mode === "tomorrow") return m.date === tomorrow;
+  if (mode === "future") return m.date >= today;
+  return true;
+}
+
+function dayBadgeHTML(item) {
+  const today = localIsoDate(0);
+  if (item.status === "in") return `<span class="day-tag day-live">LIVE</span>`;
+  if (item.date === today) return `<span class="day-tag day-today">Today</span>`;
+  return "";
 }
 
 /* ---------- Matches View (Live + Upcoming) ---------- */
@@ -579,13 +650,7 @@ function renderMatches() {
   if ($("#cnt-tomorrow")) $("#cnt-tomorrow").textContent = tomorrowAll.length;
   if ($("#cnt-future")) $("#cnt-future").textContent = futureAll.length;
 
-  const filtered = baseMatches.filter((m) => {
-    if (state.timeFilter === "live") return m.status === "in";
-    if (state.timeFilter === "today") return m.status === "in" || m.date === today;
-    if (state.timeFilter === "tomorrow") return m.date === tomorrow;
-    if (state.timeFilter === "future") return m.date >= today;
-    return true;
-  });
+  const filtered = baseMatches.filter((m) => matchesTimingFilter(m, state.timeFilter, today, tomorrow));
 
   const liveGames = filtered.filter((m) => m.status === "in");
   const preGames = filtered.filter((m) => m.status !== "in");
@@ -853,14 +918,14 @@ function renderSportyBetTickets() {
       <div class="ticket-card-head">
         <div>
           <h3 style="font-size:16px; font-weight:800;">${esc(t.title)}</h3>
-          <p class="muted small">${t.legs_count} games · ${t.combined_prob_pct}% chance all win</p>
+          <p class="muted small">${t.legs_count} games · ${esc(t.subtitle || `${t.combined_prob_pct}% chance all win`)}</p>
         </div>
         <span class="conf-badge conf-high tabular">${t.combined_prob_pct}%</span>
       </div>
       <div class="ticket-legs">
         ${t.items.map((it) => `
           <div class="ticket-leg-row">
-            <span><strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
+            <span>${dayBadgeHTML(it)}<strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
             <span class="tabular text-emerald">${it.prob_pct}%</span>
           </div>
         `).join("")}
@@ -925,9 +990,12 @@ function renderPicks() {
       pagEl.hidden = true;
       pagEl.innerHTML = "";
     }
-    tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center; padding:28px;">No picks found for <strong>${esc(state.picksMode)}</strong> right now. Try <strong>All Markets</strong> or click <strong>Check Live</strong>.</td></tr>`;
+    const emptyMsg = state.picksTimeFilter === "today"
+      ? `No qualifying picks for live or today's matches yet. Switch to <strong>All (Today First)</strong> or <strong>Tomorrow</strong>.`
+      : `No picks found for <strong>${esc(state.picksMode)}</strong> with these filters. Try <strong>All Markets</strong> or <strong>All (Today First)</strong>.`;
+    tbody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center; padding:28px;">${emptyMsg}</td></tr>`;
     if (mobileWrap) {
-      mobileWrap.innerHTML = `<div class="empty-state">No picks found for <strong>${esc(state.picksMode)}</strong> right now.</div>`;
+      mobileWrap.innerHTML = `<div class="empty-state">${emptyMsg}</div>`;
     }
     return;
   }
@@ -950,7 +1018,7 @@ function renderPicks() {
     return `
       <tr>
         <td>
-          <div class="small">${esc(formatMatchDate(p.date, p.time))}</div>
+          <div class="small">${dayBadgeHTML(p)}${esc(formatMatchDate(p.date, p.time))}</div>
           <div class="muted small">${esc(p.league_name)}</div>
         </td>
         <td>
@@ -988,7 +1056,7 @@ function renderPicks() {
       return `
         <article class="pick-mobile-card">
           <div class="pick-mobile-top">
-            <span>${esc(p.league_name)} · ${esc(formatMatchDate(p.date, p.time))}</span>
+            <span>${dayBadgeHTML(p)}${esc(p.league_name)} · ${esc(formatMatchDate(p.date, p.time))}</span>
             <span class="mkt-tag">${esc(p.market)}</span>
           </div>
           <div class="team-inline">
@@ -1478,6 +1546,37 @@ function americanToDecimalJS(val) {
 }
 
 function rebuildDerivedPicks() {
+  const today = localIsoDate(0);
+  const tomorrow = localIsoDate(1);
+  const leagueFilter = $("#picks-league") ? $("#picks-league").value : "ALL";
+  const searchQ = $("#picks-search") ? ($("#picks-search").value || "").trim().toLowerCase() : "";
+
+  const activePool = (state.upcoming || []).filter((m) => {
+    if (m.status === "post") return false;
+    if (m.status === "pre" && (m.date || "") < today) return false;
+    if (leagueFilter !== "ALL" && m.league !== leagueFilter) return false;
+    if (searchQ) {
+      const hay = `${m.home} ${m.away} ${m.league_name} ${m.league}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    return true;
+  });
+
+  const todayCount = activePool.filter((m) => matchesTimingFilter(m, "today", today, tomorrow)).length;
+  const tomorrowCount = activePool.filter((m) => matchesTimingFilter(m, "tomorrow", today, tomorrow)).length;
+  const futureCount = activePool.filter((m) => matchesTimingFilter(m, "future", today, tomorrow)).length;
+  if ($("#picks-cnt-today")) $("#picks-cnt-today").textContent = todayCount;
+  if ($("#picks-cnt-tomorrow")) $("#picks-cnt-tomorrow").textContent = tomorrowCount;
+  if ($("#picks-cnt-future")) $("#picks-cnt-future").textContent = futureCount;
+
+  const badge = $("#picks-daily-badge");
+  if (badge) {
+    const niceDate = new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    badge.textContent = todayCount > 0
+      ? `Today · ${niceDate} (${todayCount} live/today)`
+      : `Daily Picks · ${niceDate}`;
+  }
+
   const byMarket = {
     "1X2": [],
     "Double Chance": [],
@@ -1486,83 +1585,100 @@ function rebuildDerivedPicks() {
     Handicap: [],
   };
   const singles = [];
-  const preds = state.upcoming;
+  const preds = activePool.filter((m) => matchesTimingFilter(m, state.picksTimeFilter, today, tomorrow));
 
   preds.forEach((p) => {
-    if (p.status === "post") return;
+    const minW = p.min_team_weight ?? 8.0;
+    if (minW < 4.0) return;
+
+    const dayTier = fixtureDayTier(p, today, tomorrow);
     const mk = p.markets;
+    const sp = p.sharp_probs || {};
     const mo = p.market_odds || {};
     const hc = mk.handicap || {};
+
     (p.value_bets || []).forEach((vb) => {
+      const valScore = (vb.ev_pct || 0) + (vb.sharp_aligned === false ? -8.0 : 5.0) + (minW >= 8.0 ? 2.0 : 0.0);
       singles.push({
-        fixture_id: p.id, date: p.date, time: p.time,
+        fixture_id: p.id, date: p.date, time: p.time, status: p.status || "pre", day_tier: dayTier,
         league: p.league, league_name: p.league_name, home: p.home, away: p.away,
         match: `${p.home} vs ${p.away}`,
+        score: valScore,
         ...vb,
       });
     });
 
     const marketDefs = {
       "1X2": [
-        ["H", `${p.home} Win (1)`, mk["1x2"].H.prob, mo.H || null, 0.52],
-        ["A", `${p.away} Win (2)`, mk["1x2"].A.prob, mo.A || null, 0.52],
+        ["H", `${p.home} Win (1)`, mk["1x2"].H.prob, sp.H ?? null, mo.H || null, 0.52],
+        ["A", `${p.away} Win (2)`, mk["1x2"].A.prob, sp.A ?? null, mo.A || null, 0.52],
       ],
       "Double Chance": [
-        ["1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null, 0.72],
-        ["X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null, 0.72],
+        ["1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, sp["1X"] ?? null, null, 0.72],
+        ["X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, sp.X2 ?? null, null, 0.72],
       ],
       "Over/Under": [
-        ["O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null, 0.72],
-        ["O2.5", "Over 2.5 Goals", mk.over_under["2.5"].over.prob, mo.O25 || null, 0.56],
-        ["U2.5", "Under 2.5 Goals", mk.over_under["2.5"].under.prob, mo.U25 || null, 0.56],
-        ["U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null, 0.72],
+        ["O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null, null, 0.72],
+        ["O2.5", "Over 2.5 Goals", mk.over_under["2.5"].over.prob, sp.O25 ?? null, mo.O25 || null, 0.56],
+        ["U2.5", "Under 2.5 Goals", mk.over_under["2.5"].under.prob, sp.U25 ?? null, mo.U25 || null, 0.56],
+        ["U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null, null, 0.72],
       ],
       "GG / NG": [
-        ["GG", "GG (Both Teams Score)", mk.btts.yes.prob, null, 0.56],
-        ["NG", "NG (Clean Sheet / No GG)", mk.btts.no.prob, null, 0.56],
+        ["GG", "GG (Both Teams Score)", mk.btts.yes.prob, null, null, 0.56],
+        ["NG", "NG (Clean Sheet / No GG)", mk.btts.no.prob, null, null, 0.56],
       ],
       Handicap: [
-        ["H-1.5", `${p.home} -1.5 Handicap`, (hc["H-1.5"] || {}).prob || 0, null, 0.46],
-        ["A+1.5", `${p.away} +1.5 Handicap`, (hc["A+1.5"] || {}).prob || 0, null, 0.72],
-        ["A-1.5", `${p.away} -1.5 Handicap`, (hc["A-1.5"] || {}).prob || 0, null, 0.46],
-        ["H+1.5", `${p.home} +1.5 Handicap`, (hc["H+1.5"] || {}).prob || 0, null, 0.72],
-        ["H0", `${p.home} (0 Handicap / DNB)`, mk.dnb.H.prob, null, 0.65],
-        ["A0", `${p.away} (0 Handicap / DNB)`, mk.dnb.A.prob, null, 0.65],
+        ["H-1.5", `${p.home} -1.5 Handicap`, (hc["H-1.5"] || {}).prob || 0, null, null, 0.46],
+        ["A+1.5", `${p.away} +1.5 Handicap`, (hc["A+1.5"] || {}).prob || 0, null, null, 0.72],
+        ["A-1.5", `${p.away} -1.5 Handicap`, (hc["A-1.5"] || {}).prob || 0, null, null, 0.46],
+        ["H+1.5", `${p.home} +1.5 Handicap`, (hc["H+1.5"] || {}).prob || 0, null, null, 0.72],
+        ["H0", `${p.home} (0 Handicap / DNB)`, mk.dnb.H.prob, sp.DNB_H ?? null, null, 0.65],
+        ["A0", `${p.away} (0 Handicap / DNB)`, mk.dnb.A.prob, sp.DNB_A ?? null, null, 0.65],
       ],
     };
 
     Object.entries(marketDefs).forEach(([mktName, opts]) => {
       let best = null;
-      opts.forEach(([code, sel, prob, mktOd, minP]) => {
-        if (prob >= minP && (!best || prob > best.prob)) {
-          best = { code, sel, prob, mktOd };
+      let bestScore = -1.0;
+      opts.forEach(([code, sel, prob, sharpPct, mktOd, minP]) => {
+        if (prob < minP) return;
+        const sharpP = sharpPct !== null && sharpPct !== undefined ? sharpPct / 100.0 : null;
+        const calProb = sharpP !== null ? (0.65 * prob + 0.35 * sharpP) : prob;
+        if (calProb < minP) return;
+        const sharpBonus = (sharpP !== null && Math.abs(prob - sharpP) <= 0.05) ? 0.02 : 0.0;
+        const sc = calProb + sharpBonus + (minW >= 8.0 ? 0.01 : 0.0);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = { code, sel, calProb, sharpPct, mktOd, sc };
         }
       });
       if (best) {
         byMarket[mktName].push({
-          fixture_id: p.id, date: p.date, time: p.time,
+          fixture_id: p.id, date: p.date, time: p.time, status: p.status || "pre", day_tier: dayTier,
           league: p.league, league_name: p.league_name, home: p.home, away: p.away,
           match: `${p.home} vs ${p.away}`,
           market: mktName, code: best.code, selection: best.sel,
-          prob_pct: Number((best.prob * 100).toFixed(1)),
-          fair_odds: Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
-          odds: best.mktOd || Number((1 / Math.max(0.01, best.prob)).toFixed(2)),
+          prob_pct: Number((best.calProb * 100.0).toFixed(1)),
+          sharp_pct: best.sharpPct,
+          fair_odds: Number((1 / Math.max(0.01, best.calProb)).toFixed(2)),
+          odds: best.mktOd || Number((1 / Math.max(0.01, best.calProb)).toFixed(2)),
           has_market_odds: best.mktOd !== null,
+          _score: best.sc,
         });
       }
     });
   });
 
   Object.keys(byMarket).forEach((m) => {
-    byMarket[m].sort((a, b) => b.prob_pct - a.prob_pct);
-    byMarket[m] = byMarket[m].slice(0, 20);
+    byMarket[m].sort((a, b) => (b.day_tier - a.day_tier) || (b._score - a._score));
+    byMarket[m] = byMarket[m].slice(0, 40);
   });
 
   const safeLegs = [];
   const usedFixtures = new Set();
   const order = ["1X2", "Over/Under", "GG / NG", "Handicap", "Double Chance"];
   const idxs = Object.fromEntries(order.map((m) => [m, 0]));
-  while (safeLegs.length < 30) {
+  while (safeLegs.length < 50) {
     let added = false;
     for (const mkt of order) {
       const lst = byMarket[mkt];
@@ -1573,23 +1689,32 @@ function rebuildDerivedPicks() {
         usedFixtures.add(pick.fixture_id);
         safeLegs.push(pick);
         added = true;
-        if (safeLegs.length >= 30) break;
+        if (safeLegs.length >= 50) break;
       }
     }
     if (!added) break;
   }
 
-  singles.sort((a, b) => b.ev_pct - a.ev_pct);
+  safeLegs.sort((a, b) => (b.day_tier - a.day_tier) || (b.prob_pct - a.prob_pct));
+  singles.sort((a, b) => (b.day_tier - a.day_tier) || (b.score - a.score));
 
-  const buildT = (title, legs) => {
+  const buildT = (baseTitle, legs) => {
     const combProb = legs.reduce((a, l) => a * (l.prob_pct / 100), 1);
+    const hasPresent = legs.some((l) => l.day_tier >= 2);
+    const allPresent = legs.every((l) => l.day_tier >= 2);
+    const title = allPresent ? `Today's ${baseTitle}` : baseTitle;
+    const subLabel = allPresent
+      ? "Built from today's live & upcoming games"
+      : (hasPresent ? "Today's games first + next upcoming" : "Upcoming schedule");
     return {
       title,
+      subtitle: `${subLabel} · ${Number((combProb * 100).toFixed(1))}% chance all win`,
       legs_count: legs.length,
       combined_prob_pct: Number((combProb * 100).toFixed(1)),
       breakeven_odds: Number((1 / Math.max(0.01, combProb)).toFixed(2)),
       items: legs.map((lg) => ({
-        fixture_id: lg.fixture_id, match: lg.match, league: lg.league_name,
+        fixture_id: lg.fixture_id, date: lg.date, time: lg.time, status: lg.status,
+        match: lg.match, league: lg.league_name,
         market: lg.market, selection: lg.selection, prob_pct: lg.prob_pct,
         fair_odds: lg.fair_odds, odds: lg.odds,
       })),
@@ -1597,7 +1722,7 @@ function rebuildDerivedPicks() {
   };
 
   const bankerPool = [...byMarket["Double Chance"], ...byMarket["Over/Under"].filter((x) => x.code === "O1.5" || x.code === "U3.5")]
-    .sort((a, b) => b.prob_pct - a.prob_pct);
+    .sort((a, b) => (b.day_tier - a.day_tier) || (b.prob_pct - a.prob_pct));
   const bankerLegs = [];
   const bSeen = new Set();
   for (const lg of bankerPool) {

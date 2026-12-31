@@ -1282,6 +1282,24 @@ body.gate-locked .app-shell {
   color: var(--text);
 }
 
+.day-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.day-live {
+  background: var(--red-dim);
+  color: #fecaca;
+}
+.day-today {
+  background: var(--emerald-dim);
+  color: var(--emerald-soft);
+}
+
 /* Mobile Pick Cards (Replaces Dense Table on Mobile) */
 .mobile-only-grid { display: none; }
 .picks-mobile-grid {

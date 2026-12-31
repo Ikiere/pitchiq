@@ -207,6 +207,13 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertIn("by_market", sb)
         for mkt in ("1X2", "Double Chance", "Over/Under", "GG / NG", "Handicap"):
             self.assertIn(mkt, sb["by_market"])
+        # Verify day_tier priority sorting (Live >= Today >= Tomorrow >= Future)
+        legs = sb.get("safe_legs", [])
+        tiers = [item.get("day_tier", 0) for item in legs]
+        self.assertEqual(tiers, sorted(tiers, reverse=True))
+        for t in sb.get("suggested_tickets", []):
+            self.assertIn("generated_for_date", t)
+            self.assertIn("scope", t)
         self.assertEqual(self.client.get("/terms.html").status_code, 200)
         self.assertEqual(self.client.get("/privacy.html").status_code, 200)
 

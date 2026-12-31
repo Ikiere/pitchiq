@@ -1634,7 +1634,24 @@ class PitchIQEngine:
             "Handicap": [],
         }
 
+        today_str = dt.date.today().isoformat()
+        tomorrow_str = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+
+        def _day_tier(status_val: str, date_str: str) -> int:
+            if status_val == "in":
+                return 3
+            if date_str == today_str:
+                return 2
+            if date_str == tomorrow_str:
+                return 1
+            return 0
+
         for p in preds:
+            st = (p.get("status") or "pre").lower()
+            d_str = p.get("date") or ""
+            if st == "post" or (st == "pre" and d_str and d_str < today_str):
+                continue
+            day_tier = _day_tier(st, d_str)
             min_w = p.get("min_team_weight", 0.0)
             if min_w < 4.0:
                 continue
@@ -1649,8 +1666,10 @@ class PitchIQEngine:
                 score = vb["ev_pct"] + (5.0 if vb.get("sharp_aligned", True) else -8.0) + (2.0 if min_w >= 8.0 else 0.0)
                 singles.append({
                     "fixture_id": p["id"],
-                    "date": p["date"],
+                    "date": d_str,
                     "time": p["time"],
+                    "status": st,
+                    "day_tier": day_tier,
                     "league": p["league"],
                     "league_name": p["league_name"],
                     "home": p["home"],
@@ -1708,8 +1727,10 @@ class PitchIQEngine:
                         best_score = sc
                         best_opt = {
                             "fixture_id": p["id"],
-                            "date": p["date"],
+                            "date": d_str,
                             "time": p["time"],
+                            "status": st,
+                            "day_tier": day_tier,
                             "league": p["league"],
                             "league_name": p["league_name"],
                             "home": p["home"],
@@ -1732,17 +1753,17 @@ class PitchIQEngine:
                     by_market[mkt_name].append(best_opt)
 
         for mkt_name in by_market:
-            by_market[mkt_name].sort(key=lambda x: x["_score"], reverse=True)
+            by_market[mkt_name].sort(key=lambda x: (x.get("day_tier", 0), x["_score"]), reverse=True)
             for item in by_market[mkt_name]:
                 item.pop("_score", None)
-            by_market[mkt_name] = by_market[mkt_name][:20]
+            by_market[mkt_name] = by_market[mkt_name][:40]
 
-        # Build balanced multi-market "safe_legs" list (1 pick per fixture, cycling all 5 markets)
+        # Build balanced multi-market "safe_legs" list (1 pick per fixture, prioritizing Live & Today first)
         safe_legs: List[Dict[str, Any]] = []
         used_fixtures: set[str] = set()
         market_order = ["1X2", "Over/Under", "GG / NG", "Handicap", "Double Chance"]
         idxs = {m: 0 for m in market_order}
-        while len(safe_legs) < 30:
+        while len(safe_legs) < 50:
             added_any = False
             for mkt_name in market_order:
                 lst = by_market[mkt_name]
@@ -1754,18 +1775,22 @@ class PitchIQEngine:
                     used_fixtures.add(pick["fixture_id"])
                     safe_legs.append(pick)
                     added_any = True
-                    if len(safe_legs) >= 30:
+                    if len(safe_legs) >= 50:
                         break
             if not added_any:
                 break
 
-        singles.sort(key=lambda x: x["score"], reverse=True)
+        # Keep overall list ordered so Live & Today always lead every market & All Markets
+        safe_legs.sort(key=lambda x: (x.get("day_tier", 0), x["prob_pct"]), reverse=True)
+        singles.sort(key=lambda x: (x.get("day_tier", 0), x["score"]), reverse=True)
 
         def _build_ticket(title: str, subtitle: str, legs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             if not legs:
                 return None
             comb_prob = 1.0
             comb_fair = 1.0
+            has_present = any(lg.get("day_tier", 0) >= 2 for lg in legs)
+            all_present = all(lg.get("day_tier", 0) >= 2 for lg in legs)
             for lg in legs:
                 p_i = max(0.01, min(0.99, lg["prob_pct"] / 100.0))
                 comb_prob *= p_i
@@ -1773,12 +1798,17 @@ class PitchIQEngine:
             return {
                 "title": title,
                 "subtitle": subtitle,
+                "generated_for_date": today_str,
+                "scope": "today" if all_present else ("mixed" if has_present else "upcoming"),
                 "legs_count": len(legs),
                 "combined_prob_pct": round(comb_prob * 100.0, 1),
                 "breakeven_odds": round(comb_fair, 2),
                 "items": [
                     {
                         "fixture_id": lg["fixture_id"],
+                        "date": lg.get("date", ""),
+                        "time": lg.get("time", ""),
+                        "status": lg.get("status", "pre"),
                         "match": lg["match"],
                         "league": lg["league_name"],
                         "market": lg["market"],
@@ -1791,10 +1821,10 @@ class PitchIQEngine:
                 ],
             }
 
-        # Build diverse tickets: Safe Banker (DC/O1.5/+1.5), Mixed 3-Market, and 4-Leg Multi-Market
+        # Prioritize today's/live games when building daily slips; fill remaining legs cleanly from next day(s)
         banker_pool = sorted(
             by_market["Double Chance"] + [x for x in by_market["Over/Under"] if x["code"] in ("O1.5", "U3.5")],
-            key=lambda x: x["prob_pct"],
+            key=lambda x: (x.get("day_tier", 0), x["prob_pct"]),
             reverse=True,
         )
         banker_legs: List[Dict[str, Any]] = []

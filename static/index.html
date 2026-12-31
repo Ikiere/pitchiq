@@ -107,7 +107,23 @@
         <div class="section-head">
           <div>
             <h2>Best Bets Across All Markets</h2>
-            <p class="muted">Browse top picks for <strong>1X2</strong>, <strong>Double Chance</strong>, <strong>Over/Under</strong>, <strong>GG / NG</strong>, and <strong>Handicap</strong>, or load a ready-made slip.</p>
+            <p class="muted">Today's &amp; live games are prioritized first with fresh daily slips every day across <strong>1X2</strong>, <strong>Double Chance</strong>, <strong>Over/Under</strong>, <strong>GG / NG</strong>, and <strong>Handicap</strong>.</p>
+          </div>
+          <span class="status-chip" id="picks-daily-badge">Daily Picks</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="segmented scroll-x" id="picks-time-filter" role="tablist" aria-label="Filter Best Bets by day">
+            <button class="seg-btn active" data-ptime="all">All (Today First)</button>
+            <button class="seg-btn" data-ptime="today">Live &amp; Today (<span id="picks-cnt-today">0</span>)</button>
+            <button class="seg-btn" data-ptime="tomorrow">Tomorrow (<span id="picks-cnt-tomorrow">0</span>)</button>
+            <button class="seg-btn" data-ptime="future">Next 14 Days (<span id="picks-cnt-future">0</span>)</button>
+          </div>
+          <div class="toolbar-right">
+            <select id="picks-league" class="control-select" aria-label="Filter Best Bets by league">
+              <option value="ALL">All Leagues</option>
+            </select>
+            <input type="search" id="picks-search" class="control-input" placeholder="Filter picks by team..." />
           </div>
         </div>
 
