@@ -695,7 +695,25 @@ html, body {
 .ticket-leg-row {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 8px;
+}
+.ticket-leg-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ticket-leg-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pick-mobile-time {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--emerald-soft);
+  font-variant-numeric: tabular-nums;
 }
 .ticket-foot {
   display: flex;

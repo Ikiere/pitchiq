@@ -568,6 +568,15 @@ function dayBadgeHTML(item) {
   return "";
 }
 
+function formatKickoffLabel(item) {
+  if (!item) return "";
+  if (item.status === "in") {
+    return item.time ? `Live · started ${item.time}` : "Live right now";
+  }
+  if (!item.date) return item.time ? `Starts ${item.time}` : "";
+  return `Starts ${formatMatchDate(item.date, item.time)}`;
+}
+
 /* ---------- Matches View (Live + Upcoming) ---------- */
 function buildPageNumbers(current, total) {
   if (total <= 7) {
@@ -721,6 +730,9 @@ function wireMatchCards(container, list) {
       const mktOdds = bp.code === "H" ? mo.H : (bp.code === "A" ? mo.A : (bp.code === "O2.5" ? mo.O25 : null));
       addToSlip({
         fixture_id: fx.id,
+        date: fx.date,
+        time: fx.time,
+        status: fx.status,
         match: `${fx.home} vs ${fx.away}`,
         league: fx.league_name,
         market: bp.market,
@@ -925,8 +937,11 @@ function renderSportyBetTickets() {
       <div class="ticket-legs">
         ${t.items.map((it) => `
           <div class="ticket-leg-row">
-            <span>${dayBadgeHTML(it)}<strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
-            <span class="tabular text-emerald">${it.prob_pct}%</span>
+            <div class="ticket-leg-info">
+              <span>${dayBadgeHTML(it)}<strong>${esc(plainPickLabel(it.market, it.selection, "", ""))}</strong> <span class="muted">(${esc(it.match)})</span></span>
+              <span class="ticket-leg-meta">${esc(formatKickoffLabel(it))}${it.league ? ` · ${esc(it.league)}` : ""}</span>
+            </div>
+            <span class="tabular text-emerald" style="flex-shrink:0;">${it.prob_pct}%</span>
           </div>
         `).join("")}
       </div>
@@ -1018,7 +1033,7 @@ function renderPicks() {
     return `
       <tr>
         <td>
-          <div class="small">${dayBadgeHTML(p)}${esc(formatMatchDate(p.date, p.time))}</div>
+          <div class="small">${dayBadgeHTML(p)}<strong>${esc(formatKickoffLabel(p))}</strong></div>
           <div class="muted small">${esc(p.league_name)}</div>
         </td>
         <td>
@@ -1056,9 +1071,10 @@ function renderPicks() {
       return `
         <article class="pick-mobile-card">
           <div class="pick-mobile-top">
-            <span>${dayBadgeHTML(p)}${esc(p.league_name)} · ${esc(formatMatchDate(p.date, p.time))}</span>
+            <span>${dayBadgeHTML(p)}${esc(p.league_name)}</span>
             <span class="mkt-tag">${esc(p.market)}</span>
           </div>
+          <div class="pick-mobile-time">${esc(formatKickoffLabel(p))}</div>
           <div class="team-inline">
             ${teamBadgeHTML(p.league, p.home, null, 28)}
             <strong>${esc(p.home)}</strong>
@@ -1114,6 +1130,9 @@ function renderPicks() {
       const od = parseFloat(mInp?.value) || parseFloat(dInp?.value) || p.odds || p.fair_odds;
       addToSlip({
         fixture_id: p.fixture_id,
+        date: p.date,
+        time: p.time,
+        status: p.status,
         match: `${p.home} vs ${p.away}`,
         league: p.league_name,
         market: p.market,
@@ -2048,7 +2067,7 @@ function renderSlip() {
     <div class="slip-item">
       <div class="slip-item-top">
         <div>
-          <div class="small muted">${esc(it.match)}</div>
+          <div class="small muted">${esc(it.match)}${(it.date || it.time) ? ` · ${esc(formatKickoffLabel(it))}` : ""}</div>
           <strong>${esc(it.selection)}</strong>
         </div>
         <button class="btn-icon" style="width:26px;height:26px;" data-rm-slip="${i}" aria-label="Remove selection">×</button>
