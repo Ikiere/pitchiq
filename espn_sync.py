@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 LIVE_RESULTS_PATH = os.path.join(DATA_DIR, "live_results.json")
+TEAM_LOGOS_PATH = os.path.join(DATA_DIR, "team_logos.json")
 
 ESPN_LEAGUE_SLUGS: Dict[str, str] = {
     "E0": "eng.1",
@@ -135,6 +136,7 @@ TEAM_ALIASES: Dict[str, str] = {
     "fc augsburg": "Augsburg",
     "fc cologne": "FC Koln",
     "1 fc koln": "FC Koln",
+    "1 fc union berlin": "Union Berlin",
     "sc freiburg": "Freiburg",
     "sc paderborn 07": "Paderborn",
     "sv elversberg": "Elversberg",
@@ -343,6 +345,8 @@ def fetch_espn_window(
             "clock": display_clock,
             "home_score": h_score,
             "away_score": a_score,
+            "home_logo": (home_comp.get("team") or {}).get("logo") or "",
+            "away_logo": (away_comp.get("team") or {}).get("logo") or "",
             "odds_h": odds_h,
             "odds_d": odds_d,
             "odds_a": odds_a,
@@ -356,6 +360,60 @@ def fetch_espn_window(
     active.sort(key=lambda x: (x["status"] != "in", x["date"], x["time"], x["league"], x["home"]))
     finished.sort(key=lambda x: (x["date"], x["time"]), reverse=True)
     return {"active": active, "finished": finished}
+
+
+def _fetch_league_logos(code: str, slug: str, known: Optional[List[str]]) -> Tuple[str, Dict[str, str]]:
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/teams?limit=50"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    logos: Dict[str, str] = {}
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        teams = (((data.get("sports") or [{}])[0]).get("leagues") or [{}])[0].get("teams") or []
+        for entry in teams:
+            t = entry.get("team") or {}
+            raw_name = (t.get("displayName") or "").strip()
+            href = ""
+            logo_list = t.get("logos") or []
+            if logo_list and isinstance(logo_list[0], dict):
+                href = logo_list[0].get("href") or ""
+            if raw_name and href:
+                mapped = map_espn_team(raw_name, known)
+                logos[mapped] = href
+    except Exception:
+        pass
+    return code, logos
+
+
+def load_team_logos() -> Dict[str, Dict[str, str]]:
+    if not os.path.exists(TEAM_LOGOS_PATH):
+        return {}
+    try:
+        with open(TEAM_LOGOS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def fetch_team_logos(known_teams_by_league: Optional[Dict[str, List[str]]] = None) -> Dict[str, Dict[str, str]]:
+    """Fetch official club logo URLs across all 12 leagues and persist to data/team_logos.json."""
+    existing = load_team_logos()
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = pool.map(
+            lambda item: _fetch_league_logos(item[0], item[1], (known_teams_by_league or {}).get(item[0])),
+            ESPN_LEAGUE_SLUGS.items(),
+        )
+        for code, logos in results:
+            if logos:
+                merged = dict(existing.get(code, {}))
+                merged.update(logos)
+                existing[code] = merged
+    if existing:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(TEAM_LOGOS_PATH, "w", encoding="utf-8") as f:
+            json.dump(existing, f, indent=2)
+    return existing
 
 
 def load_live_results() -> List[Dict[str, Any]]:

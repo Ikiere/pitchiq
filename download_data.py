@@ -96,9 +96,12 @@ def main():
     with open(ESPN_ACTIVE_PATH, "w", encoding="utf-8") as f:
         json.dump(espn_data["active"], f, indent=2)
     added = espn_sync.ingest_finished_matches(espn_data["finished"])
+    logos = espn_sync.fetch_team_logos(known_teams_by_league=known_teams)
+    total_logos = sum(len(v) for v in logos.values())
     print(
         f"  OK ESPN active: {len(espn_data['active'])} matches, "
-        f"finished synced: {len(espn_data['finished'])} ({added} new added to history)."
+        f"finished synced: {len(espn_data['finished'])} ({added} new added to history), "
+        f"team logos: {total_logos}."
     )
 
 

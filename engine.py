@@ -1392,6 +1392,7 @@ class PitchIQEngine:
         self.matches_by_league: Dict[str, List[MatchRecord]] = {}
         self.models: Dict[str, LeagueModel] = {}
         self.fixtures: List[Fixture] = []
+        self.team_logos: Dict[str, Dict[str, str]] = {}
         self.backtest: Dict[str, Any] = {}
         self.last_updated: str = ""
         self.total_matches: int = 0
@@ -1401,6 +1402,15 @@ class PitchIQEngine:
     def load_and_train(self, use_backtest_cache: bool = True, skip_backtest: bool = False) -> None:
         self.matches_by_league = load_all_matches()
         self.fixtures = load_fixtures(self.matches_by_league)
+        logos_path = os.path.join(DATA_DIR, "team_logos.json")
+        if os.path.exists(logos_path):
+            try:
+                with open(logos_path, "r", encoding="utf-8") as f:
+                    loaded_logos = json.load(f)
+                if isinstance(loaded_logos, dict):
+                    self.team_logos = loaded_logos
+            except Exception:
+                pass
         today = dt.date.today()
         self.models = {}
         self.total_matches = 0

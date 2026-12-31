@@ -12,6 +12,7 @@ const state = {
   picks: { value_picks: [], high_probability: [] },
   sportybet: { singles: [], safe_legs: [], suggested_tickets: [] },
   teams: {},
+  logos: {},
   tables: {},
   backtest: null,
   currentTab: "upcoming",
@@ -138,6 +139,7 @@ async function init(cacheBust = false) {
     state.picks = boot.picks || { value_picks: [], high_probability: [] };
     state.sportybet = boot.sportybet || { singles: [], safe_legs: [], suggested_tickets: [] };
     state.teams = boot.teams || {};
+    state.logos = boot.logos || {};
     state.tables = boot.tables || {};
     state.backtest = boot.backtest || null;
 
@@ -462,6 +464,26 @@ function livePickStatusBadge(m) {
   return `<span class="live-status-pill live-lose">Needs goal</span>`;
 }
 
+function getTeamLogo(league, teamName, explicitUrl = null) {
+  if (explicitUrl) return explicitUrl;
+  return (state.logos && state.logos[league] && state.logos[league][teamName]) || "";
+}
+
+function teamBadgeHTML(league, teamName, explicitUrl = null, size = 24) {
+  const url = getTeamLogo(league, teamName, explicitUrl);
+  const initials = String(teamName || "?")
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] || "")
+    .join("")
+    .toUpperCase()
+    .slice(0, 2);
+  if (!url) {
+    return `<span class="team-fallback" style="width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
+  }
+  return `<img class="team-logo" src="${esc(url)}" alt="" loading="lazy" width="${size}" height="${size}" style="width:${size}px;height:${size}px;" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span class="team-fallback" style="display:none;width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
+}
+
 function matchCardHTML(m) {
   const mk = m.markets;
   const pH = mk["1x2"].H;
@@ -488,9 +510,15 @@ function matchCardHTML(m) {
       </div>
 
       <div class="matchup-row">
-        <div class="team-label">${esc(m.home)}</div>
+        <div class="team-label">
+          ${teamBadgeHTML(m.league, m.home, m.home_logo, 26)}
+          <span>${esc(m.home)}</span>
+        </div>
         ${centerBlock}
-        <div class="team-label away">${esc(m.away)}</div>
+        <div class="team-label away">
+          ${teamBadgeHTML(m.league, m.away, m.away_logo, 26)}
+          <span>${esc(m.away)}</span>
+        </div>
       </div>
 
       <div class="chance-wrap">
@@ -538,7 +566,7 @@ function resultCardHTML(r) {
         <span>${esc(formatMatchDate(r.date, ""))} · FT</span>
       </div>
       <div class="result-score-row">
-        <span>${esc(r.home)} vs ${esc(r.away)}</span>
+        <span class="team-inline">${teamBadgeHTML(r.league, r.home, null, 18)}<span>${esc(r.home)}</span> <span class="muted">vs</span> ${teamBadgeHTML(r.league, r.away, null, 18)}<span>${esc(r.away)}</span></span>
         <span class="tabular">${r.home_score} - ${r.away_score}</span>
       </div>
       <div class="result-grade">
@@ -661,7 +689,15 @@ function renderPicks() {
           <div class="small">${esc(formatMatchDate(p.date, p.time))}</div>
           <div class="muted small">${esc(p.league_name)}</div>
         </td>
-        <td><strong>${esc(p.home)}</strong> vs ${esc(p.away)}</td>
+        <td>
+          <div class="team-inline">
+            ${teamBadgeHTML(p.league, p.home, null, 18)}
+            <strong>${esc(p.home)}</strong>
+            <span class="muted">vs</span>
+            ${teamBadgeHTML(p.league, p.away, null, 18)}
+            <span>${esc(p.away)}</span>
+          </div>
+        </td>
         <td><strong>${esc(selLabel)}</strong></td>
         <td class="num tabular"><strong>${p.prob_pct}%</strong></td>
         <td class="num tabular">${p.fair_odds}</td>
@@ -771,6 +807,7 @@ function buildDetailHTML(p, containerId) {
 
   const html = `
     <div class="kpi-grid" style="margin-bottom:0;">
+      <div class="kpi-box"><div class="kpi-label">Matchup</div><div class="team-inline" style="margin-top:6px;">${teamBadgeHTML(p.league, p.home, p.home_logo, 26)}<strong>${esc(p.home)}</strong> <span class="muted">vs</span> ${teamBadgeHTML(p.league, p.away, p.away_logo, 26)}<strong>${esc(p.away)}</strong></div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Score</div><div class="kpi-val text-emerald">${mk.top_scores[0].score}</div><div class="kpi-sub">${(mk.top_scores[0].prob*100).toFixed(0)}% most likely result</div></div>
       <div class="kpi-box"><div class="kpi-label">Expected Total Goals</div><div class="kpi-val">${mk.xg_total.toFixed(1)}</div><div class="kpi-sub">${esc(p.home)} ${mk.xg_home.toFixed(1)} – ${mk.xg_away.toFixed(1)} ${esc(p.away)}</div></div>
       <div class="kpi-box"><div class="kpi-label">Our Top Pick</div><div class="kpi-val" style="font-size:18px; color:var(--emerald);">${esc(plainPickLabel(p.best_pick.market, p.best_pick.label, p.home, p.away))}</div><div class="kpi-sub">${p.best_pick.prob_pct}% chance to win</div></div>
@@ -1158,6 +1195,7 @@ async function syncLiveWithESPN(silent = false) {
   try {
     if (!state.staticMode) {
       const live = await apiGet("api/live");
+      if (live.logos) state.logos = { ...state.logos, ...live.logos };
       state.upcoming = filterOutStaleMatches(live.upcoming || []);
       state.recentResults = mergeStoredResults(live.recent_results || []);
       state.picks = live.picks || state.picks;
@@ -1207,6 +1245,10 @@ async function syncLiveWithESPN(silent = false) {
       const leagueTeams = state.teams[code] || Object.keys((state.ratings[code] || {}).teams || {});
       const home = mapEspnTeamJS(hComp.team?.displayName || "", leagueTeams);
       const away = mapEspnTeamJS(aComp.team?.displayName || "", leagueTeams);
+      const homeLogo = hComp.team?.logo || "";
+      const awayLogo = aComp.team?.logo || "";
+      if (homeLogo) { state.logos[code] = state.logos[code] || {}; state.logos[code][home] = homeLogo; }
+      if (awayLogo) { state.logos[code] = state.logos[code] || {}; state.logos[code][away] = awayLogo; }
 
       const dtObj = new Date(ev.date || comp.date);
       if (Number.isNaN(dtObj.getTime())) return;
@@ -1271,6 +1313,8 @@ async function syncLiveWithESPN(silent = false) {
         clock,
         home_score: hScore,
         away_score: aScore,
+        home_logo: homeLogo || existing?.home_logo || "",
+        away_logo: awayLogo || existing?.away_logo || "",
         market_odds: mergedOdds,
       });
     });
@@ -1361,10 +1405,11 @@ async function loadStandings(league) {
       data = await apiGet(`api/table?league=${encodeURIComponent(league)}`);
       state.tables[league] = data;
     }
+    const leagueCode = $("#table-league").value || "E0";
     tbody.innerHTML = data.rows.map((r) => `
       <tr>
         <td class="muted tabular">${r.pos}</td>
-        <td><strong>${esc(r.team)}</strong></td>
+        <td><div class="team-inline">${teamBadgeHTML(leagueCode, r.team, null, 20)}<strong>${esc(r.team)}</strong></div></td>
         <td class="num tabular">${r.p}</td>
         <td class="num tabular">${r.w}</td>
         <td class="num tabular">${r.d}</td>
