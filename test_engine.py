@@ -194,6 +194,8 @@ class ServerIntegrationTests(unittest.TestCase):
 
         r_sb = self.client.get("/api/sportybet")
         self.assertEqual(r_sb.status_code, 200)
+        self.assertEqual(self.client.get("/terms.html").status_code, 200)
+        self.assertEqual(self.client.get("/privacy.html").status_code, 200)
 
     def test_evaluate_and_slip_lifecycle(self):
         r = self.client.post("/api/evaluate", json={"prob": 0.60, "odds": 1.95, "sharp_prob": 0.58})
@@ -213,6 +215,8 @@ class ServerIntegrationTests(unittest.TestCase):
             self.assertGreater(summary["bootstrap_bytes"], 1000)
             self.assertGreater(summary["ratings_bytes"], 1000)
             self.assertTrue(os.path.exists(os.path.join(tmpdir, "index.html")))
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, "terms.html")))
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, "privacy.html")))
             self.assertTrue(os.path.exists(os.path.join(tmpdir, ".nojekyll")))
             self.assertTrue(os.path.exists(os.path.join(tmpdir, "static", "app.js")))
             with open(os.path.join(tmpdir, "api_data", "bootstrap.json"), "r", encoding="utf-8") as f:

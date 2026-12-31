@@ -53,7 +53,10 @@ def export_bundle(out_dir: str = DIST_DIR) -> Dict[str, Any]:
     # Copy static frontend assets
     static_dest = os.path.join(out_dir, "static")
     shutil.copytree(STATIC_SRC, static_dest)
-    shutil.copy2(os.path.join(STATIC_SRC, "index.html"), os.path.join(out_dir, "index.html"))
+    for page_name in ("index.html", "terms.html", "privacy.html"):
+        src_page = os.path.join(STATIC_SRC, page_name)
+        if os.path.exists(src_page):
+            shutil.copy2(src_page, os.path.join(out_dir, page_name))
     # Disable Jekyll on GitHub Pages
     with open(os.path.join(out_dir, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")

@@ -112,6 +112,84 @@ function gradePick(code, hg, ag) {
 }
 
 /* ---------- Init & Bootstrap ---------- */
+function initAgeGate() {
+  const gate = $("#age-gate");
+  const shell = $("#app-shell");
+  const scrollBox = $("#age-gate-scroll");
+  const hint = $("#age-gate-scroll-hint");
+  const check = $("#age-gate-check");
+  const btnConfirm = $("#btn-age-confirm");
+  const btnLeave = $("#btn-age-leave");
+  const btnReopen = $("#btn-reopen-gate");
+  if (!gate || !scrollBox || !check || !btnConfirm) return;
+
+  let hasRead = false;
+
+  const updateControls = () => {
+    check.disabled = !hasRead;
+    btnConfirm.disabled = !(hasRead && check.checked);
+    if (hasRead) {
+      hint.textContent = "Notice read — check the box below and confirm to enter.";
+      hint.classList.add("is-ready");
+    } else {
+      hint.textContent = "Scroll to the bottom of the notice to unlock confirmation.";
+      hint.classList.remove("is-ready");
+    }
+  };
+
+  const checkScrollCompletion = () => {
+    if (scrollBox.scrollTop + scrollBox.clientHeight >= scrollBox.scrollHeight - 10) {
+      hasRead = true;
+      updateControls();
+    }
+  };
+
+  const openGate = () => {
+    hasRead = false;
+    check.checked = false;
+    document.body.classList.add("gate-locked");
+    if (shell) shell.setAttribute("aria-hidden", "true");
+    gate.hidden = false;
+    scrollBox.scrollTop = 0;
+    requestAnimationFrame(checkScrollCompletion);
+    updateControls();
+  };
+
+  scrollBox.addEventListener("scroll", checkScrollCompletion);
+  check.addEventListener("change", updateControls);
+
+  btnConfirm.addEventListener("click", () => {
+    if (!(hasRead && check.checked)) return;
+    document.body.classList.remove("gate-locked");
+    if (shell) shell.removeAttribute("aria-hidden");
+    gate.hidden = true;
+  });
+
+  if (btnLeave) {
+    btnLeave.addEventListener("click", () => {
+      const card = gate.querySelector(".gate-card");
+      if (card) {
+        card.innerHTML = `
+          <div class="gate-head">
+            <span class="gate-pill">Access Restricted (18+ Only)</span>
+            <h2>You Cannot Access This Site</h2>
+            <p class="muted" style="margin-top:8px;">PitchIQ is strictly for adults aged 18 and older. Please close this tab or leave this website.</p>
+          </div>
+          <div class="gate-actions">
+            <button type="button" class="btn-ghost" onclick="location.reload()">Reload Page</button>
+          </div>
+        `;
+      }
+    });
+  }
+
+  if (btnReopen) {
+    btnReopen.addEventListener("click", openGate);
+  }
+
+  openGate();
+}
+
 async function loadBootstrapPayload(cacheBust = false) {
   try {
     const data = await apiGet("api/bootstrap");
@@ -126,6 +204,7 @@ async function loadBootstrapPayload(cacheBust = false) {
 
 async function init(cacheBust = false) {
   if (!init._bound) {
+    initAgeGate();
     bindEvents();
     init._bound = true;
   }

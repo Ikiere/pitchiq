@@ -354,8 +354,21 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
+@app.get("/index.html")
 def index() -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+
+@app.get("/terms")
+@app.get("/terms.html")
+def terms_page() -> FileResponse:
+    return FileResponse(os.path.join(STATIC_DIR, "terms.html"))
+
+
+@app.get("/privacy")
+@app.get("/privacy.html")
+def privacy_page() -> FileResponse:
+    return FileResponse(os.path.join(STATIC_DIR, "privacy.html"))
 
 
 if __name__ == "__main__":

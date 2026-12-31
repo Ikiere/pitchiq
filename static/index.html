@@ -11,8 +11,8 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="static/styles.css" />
 </head>
-<body>
-  <div class="app-shell">
+<body class="gate-locked">
+  <div class="app-shell" id="app-shell" aria-hidden="true">
     <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
@@ -267,6 +267,65 @@
         </div>
       </section>
     </main>
+
+    <footer class="site-footer">
+      <span>PitchIQ (AI Beta) — Informational sports analytics only. 18+ only. We are not responsible for betting losses or errors.</span>
+      <nav class="footer-links" aria-label="Legal links">
+        <a href="terms.html">Terms &amp; Conditions</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <button type="button" class="link-btn" id="btn-reopen-gate">18+ Warning</button>
+      </nav>
+    </footer>
+  </div>
+
+  <!-- Mandatory 18+ & Responsible Betting Gate (Shown Every Visit) -->
+  <div class="gate-backdrop" id="age-gate" role="dialog" aria-modal="true" aria-labelledby="age-gate-title">
+    <div class="gate-card">
+      <div class="gate-head">
+        <span class="gate-pill">18+ Only · Read Before Entering</span>
+        <h2 id="age-gate-title">Important Warning &amp; Age Confirmation</h2>
+        <p class="muted small">Please read every point below and scroll to the bottom before confirming.</p>
+      </div>
+
+      <div class="gate-scroll" id="age-gate-scroll" tabindex="0" aria-label="Responsible betting and AI warning notice">
+        <div class="gate-notice-item">
+          <strong>1. Strictly 18+ Years Old</strong>
+          <p>Sports betting is for adults aged <strong>18 and above</strong> only. If you are under 18, you must leave this site immediately.</p>
+        </div>
+
+        <div class="gate-notice-item">
+          <strong>2. Legal &amp; Money Warning</strong>
+          <p>Betting may be <strong>illegal in your country or area</strong> — it is your responsibility to obey your local laws. Only bet with spare money you can afford to lose. <strong>Never borrow money and never steal money to place a bet.</strong></p>
+        </div>
+
+        <div class="gate-notice-item">
+          <strong>3. AI Is in Beta &amp; Can Make Mistakes</strong>
+          <p>PitchIQ's AI and prediction engine are still in <strong>Beta</strong> and are <strong>not yet the best or infallible</strong>. AI can make mistakes and miss sudden team news or surprises. Do <strong>not rely solely on these predictions</strong> — always pick games selectively and think carefully.</p>
+        </div>
+
+        <div class="gate-notice-item">
+          <strong>4. No Game Is Ever "Sure"</strong>
+          <p>Even if the AI shows a very high percentage or a <strong>"Strong Pick"</strong> label, <strong>that does NOT mean the game is sure or guaranteed</strong>. Any match can lose. Always bet wisely and at your own risk.</p>
+        </div>
+
+        <div class="gate-notice-item">
+          <strong>5. No Liability</strong>
+          <p>By entering, you agree to our <a href="terms.html" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>, and confirm that PitchIQ and its creators are <strong>not responsible for anything that goes wrong</strong>.</p>
+        </div>
+      </div>
+
+      <div class="gate-status-line" id="age-gate-scroll-hint">Scroll to the bottom of the notice to unlock confirmation.</div>
+
+      <label class="gate-check-row">
+        <input type="checkbox" id="age-gate-check" disabled />
+        <span>I have read all details above, I confirm I am <strong>more than 18 years old</strong>, and I accept the <a href="terms.html" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</span>
+      </label>
+
+      <div class="gate-actions">
+        <button type="button" class="btn-ghost" id="btn-age-leave">I am under 18 / Leave</button>
+        <button type="button" class="btn-primary" id="btn-age-confirm" disabled>I Confirm (18+) &amp; Enter Site</button>
+      </div>
+    </div>
   </div>
 
   <!-- Match Detail Modal -->
