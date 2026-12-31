@@ -733,6 +733,11 @@ function wireMatchCards(container, list) {
         date: fx.date,
         time: fx.time,
         status: fx.status,
+        league_code: fx.league,
+        home: fx.home,
+        away: fx.away,
+        home_logo: fx.home_logo || "",
+        away_logo: fx.away_logo || "",
         match: `${fx.home} vs ${fx.away}`,
         league: fx.league_name,
         market: bp.market,
@@ -1133,6 +1138,11 @@ function renderPicks() {
         date: p.date,
         time: p.time,
         status: p.status,
+        league_code: p.league,
+        home: p.home,
+        away: p.away,
+        home_logo: p.home_logo || "",
+        away_logo: p.away_logo || "",
         match: `${p.home} vs ${p.away}`,
         league: p.league_name,
         market: p.market,
@@ -1306,6 +1316,14 @@ function wireDetailInteractions(containerEl, p, marketRows) {
       const od = parseFloat(inp?.value) || r.fair;
       addToSlip({
         fixture_id: p.id || null,
+        date: p.date || "",
+        time: p.time || "",
+        status: p.status || "pre",
+        league_code: p.league || "",
+        home: p.home,
+        away: p.away,
+        home_logo: p.home_logo || "",
+        away_logo: p.away_logo || "",
         match: `${p.home} vs ${p.away}`,
         league: p.league_name,
         market: r.market,
@@ -1675,6 +1693,7 @@ function rebuildDerivedPicks() {
         byMarket[mktName].push({
           fixture_id: p.id, date: p.date, time: p.time, status: p.status || "pre", day_tier: dayTier,
           league: p.league, league_name: p.league_name, home: p.home, away: p.away,
+          home_logo: p.home_logo || "", away_logo: p.away_logo || "",
           match: `${p.home} vs ${p.away}`,
           market: mktName, code: best.code, selection: best.sel,
           prob_pct: Number((best.calProb * 100.0).toFixed(1)),
@@ -1733,6 +1752,8 @@ function rebuildDerivedPicks() {
       breakeven_odds: Number((1 / Math.max(0.01, combProb)).toFixed(2)),
       items: legs.map((lg) => ({
         fixture_id: lg.fixture_id, date: lg.date, time: lg.time, status: lg.status,
+        league_code: lg.league, home: lg.home, away: lg.away,
+        home_logo: lg.home_logo || "", away_logo: lg.away_logo || "",
         match: lg.match, league: lg.league_name,
         market: lg.market, selection: lg.selection, prob_pct: lg.prob_pct,
         fair_odds: lg.fair_odds, odds: lg.odds,
@@ -2054,6 +2075,27 @@ function addToSlip(item) {
   toast(`Added "${item.selection}" to your slip`);
 }
 
+function resolveSlipItemTeams(it) {
+  const matched = it.fixture_id
+    ? (state.upcoming || []).find((m) => m.id === it.fixture_id)
+    : null;
+  const parts = String(it.match || "").split(" vs ");
+  const home = (matched && matched.home) || it.home || parts[0] || "";
+  const away = (matched && matched.away) || it.away || parts[1] || "";
+  let leagueCode = (matched && matched.league) || it.league_code || "";
+  if (!leagueCode && it.league && state.leagues) {
+    const found = state.leagues.find((l) => l.name === it.league || l.code === it.league);
+    if (found) leagueCode = found.code;
+  }
+  return {
+    leagueCode,
+    home,
+    away,
+    homeLogo: (matched && matched.home_logo) || it.home_logo || "",
+    awayLogo: (matched && matched.away_logo) || it.away_logo || "",
+  };
+}
+
 function renderSlip() {
   $("#slip-count").textContent = state.slip.length;
   if ($("#mobile-slip-count")) $("#mobile-slip-count").textContent = state.slip.length;
@@ -2063,24 +2105,45 @@ function renderSlip() {
     updateSlipTotals();
     return;
   }
-  wrap.innerHTML = state.slip.map((it, i) => `
-    <div class="slip-item">
-      <div class="slip-item-top">
-        <div>
-          <div class="small muted">${esc(it.match)}${(it.date || it.time) ? ` · ${esc(formatKickoffLabel(it))}` : ""}</div>
+  wrap.innerHTML = state.slip.map((it, i) => {
+    const meta = resolveSlipItemTeams(it);
+    const teamsBlock = meta.home && meta.away
+      ? `
+        <div class="slip-item-teams">
+          <div class="slip-team-side">
+            ${teamBadgeHTML(meta.leagueCode, meta.home, meta.homeLogo, 42)}
+            <span class="slip-team-name">${esc(meta.home)}</span>
+          </div>
+          <span class="center-vs">VS</span>
+          <div class="slip-team-side">
+            ${teamBadgeHTML(meta.leagueCode, meta.away, meta.awayLogo, 42)}
+            <span class="slip-team-name">${esc(meta.away)}</span>
+          </div>
+        </div>
+      `
+      : `<div class="small muted">${esc(it.match)}</div>`;
+
+    return `
+      <div class="slip-item">
+        <div class="slip-item-top">
+          <span class="small muted">${esc(it.league || "")}${(it.date || it.time) ? ` · ${esc(formatKickoffLabel(it))}` : ""}</span>
+          <button class="btn-icon" style="width:26px;height:26px;flex-shrink:0;" data-rm-slip="${i}" aria-label="Remove selection">×</button>
+        </div>
+        ${teamsBlock}
+        <div class="slip-item-pick">
+          ${it.market ? `<span class="muted small">${esc(it.market)}</span>` : ""}
           <strong>${esc(it.selection)}</strong>
         </div>
-        <button class="btn-icon" style="width:26px;height:26px;" data-rm-slip="${i}" aria-label="Remove selection">×</button>
-      </div>
-      <div class="slip-item-controls">
-        <span class="tabular muted">${it.prob_pct}% chance · Fair ${it.fair_odds}</span>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="small muted">Odds</span>
-          <input type="number" step="0.01" min="1.01" value="${it.odds}" class="mkt-odds-input" style="width:74px;" data-slip-odds="${i}" />
+        <div class="slip-item-controls">
+          <span class="tabular muted">${it.prob_pct}% chance · Fair ${it.fair_odds}</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="small muted">Odds</span>
+            <input type="number" step="0.01" min="1.01" value="${it.odds}" class="mkt-odds-input" style="width:74px;" data-slip-odds="${i}" />
+          </div>
         </div>
       </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 
   wrap.querySelectorAll("[data-rm-slip]").forEach((btn) => {
     btn.addEventListener("click", () => {
