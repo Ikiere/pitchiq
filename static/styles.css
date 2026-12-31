@@ -1135,8 +1135,15 @@ body.gate-locked .app-shell {
   text-underline-offset: 2px;
 }
 
-.gate-status-line {
+.gate-status-row {
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gate-status-line {
   font-size: 12.5px;
   font-weight: 600;
   color: #fcd34d;
@@ -1144,22 +1151,51 @@ body.gate-locked .app-shell {
 .gate-status-line.is-ready {
   color: #86efac;
 }
+.gate-legal-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.gate-legal-links a {
+  color: var(--emerald);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .gate-check-row {
   flex-shrink: 0;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
   font-size: 13.5px;
+  line-height: 1.45;
   color: var(--text);
   cursor: pointer;
+  touch-action: manipulation;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.gate-check-row:has(input:checked) {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
 }
 .gate-check-row input {
-  margin-top: 3px;
-  width: 18px;
-  height: 18px;
+  margin-top: 2px;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
   accent-color: var(--emerald);
   flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  pointer-events: auto;
 }
 
 .gate-actions {

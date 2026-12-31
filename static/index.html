@@ -316,7 +316,7 @@
       <div class="gate-head">
         <span class="gate-pill">18+ Only · Read Before Entering</span>
         <h2 id="age-gate-title">Important Warning &amp; Age Confirmation</h2>
-        <p class="muted small">Scroll through all 5 points below, tick the box, and confirm you are 18+.</p>
+        <p class="muted small">Read all 5 points below, tick the box, and confirm you are 18+.</p>
       </div>
 
       <div class="gate-scroll" id="age-gate-scroll" tabindex="0" aria-label="Responsible betting and AI warning notice">
@@ -346,11 +346,17 @@
         </div>
       </div>
 
-      <div class="gate-status-line" id="age-gate-scroll-hint">Scroll to the bottom of the box above to unlock confirmation.</div>
+      <div class="gate-status-row">
+        <span class="gate-status-line" id="age-gate-scroll-hint">Read the 5 warnings above, then tick the box below.</span>
+        <span class="gate-legal-links">
+          <a href="terms.html" target="_blank" rel="noopener noreferrer">Terms</a>
+          <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+        </span>
+      </div>
 
-      <label class="gate-check-row">
-        <input type="checkbox" id="age-gate-check" disabled />
-        <span>I have read all warnings above, confirm I am <strong>more than 18 years old</strong>, and accept the <a href="terms.html" target="_blank" rel="noopener noreferrer">Terms</a> &amp; <a href="privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</span>
+      <label class="gate-check-row" for="age-gate-check">
+        <input type="checkbox" id="age-gate-check" />
+        <span>I have read all warnings above, confirm I am <strong>more than 18 years old</strong>, and accept the Terms &amp; Privacy Policy.</span>
       </label>
 
       <div class="gate-actions">

@@ -122,44 +122,34 @@ function initAgeGate() {
   const btnReopen = $("#btn-reopen-gate");
   if (!gate || !scrollBox || !check || !btnConfirm) return;
 
-  let hasRead = false;
-
   const updateControls = () => {
-    check.disabled = !hasRead;
-    btnConfirm.disabled = !(hasRead && check.checked);
-    if (hasRead) {
-      hint.textContent = "Notice read — check the box below and confirm to enter.";
-      hint.classList.add("is-ready");
-    } else {
-      hint.textContent = "Scroll to the bottom of the notice to unlock confirmation.";
-      hint.classList.remove("is-ready");
-    }
-  };
-
-  const checkScrollCompletion = () => {
-    if (scrollBox.scrollTop + scrollBox.clientHeight >= scrollBox.scrollHeight - 10) {
-      hasRead = true;
-      updateControls();
+    check.disabled = false;
+    btnConfirm.disabled = !check.checked;
+    if (hint) {
+      if (check.checked) {
+        hint.textContent = "Confirmed — tap \"I Confirm (18+) & Enter\" below.";
+        hint.classList.add("is-ready");
+      } else {
+        hint.textContent = "Read the 5 warnings above, then tick the box below.";
+        hint.classList.remove("is-ready");
+      }
     }
   };
 
   const openGate = () => {
-    hasRead = false;
     check.checked = false;
+    check.disabled = false;
     document.body.classList.add("gate-locked");
     if (shell) shell.setAttribute("aria-hidden", "true");
     gate.hidden = false;
     scrollBox.scrollTop = 0;
-    requestAnimationFrame(checkScrollCompletion);
     updateControls();
   };
 
-  scrollBox.addEventListener("scroll", checkScrollCompletion);
-  window.addEventListener("resize", checkScrollCompletion);
   check.addEventListener("change", updateControls);
 
   btnConfirm.addEventListener("click", () => {
-    if (!(hasRead && check.checked)) return;
+    if (!check.checked) return;
     document.body.classList.remove("gate-locked");
     if (shell) shell.removeAttribute("aria-hidden");
     gate.hidden = true;
