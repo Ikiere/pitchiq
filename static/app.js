@@ -1,7 +1,7 @@
 /* PitchIQ Frontend Controller — Simple UI + Live Match Lifecycle */
 
-// Set after deploying presence_worker/ (e.g. "https://pitchiq-presence.<subdomain>.workers.dev")
-const PRESENCE_WORKER_URL = window.PITCHIQ_PRESENCE_URL || "";
+// Deployed Cloudflare Worker URL for live cross-user presence on GitHub Pages
+const PRESENCE_WORKER_URL = window.PITCHIQ_PRESENCE_URL || "https://pitchiq-presence.ikiere.workers.dev";
 
 const state = {
   staticMode: false,

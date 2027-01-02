@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 dist/
+.wrangler/
 data/*.csv
 data/*.json
 .DS_Store
