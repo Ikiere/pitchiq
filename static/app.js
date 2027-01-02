@@ -954,7 +954,7 @@ function teamBadgeHTML(league, teamName, explicitUrl = null, size = 24) {
   if (!url) {
     return `<span class="team-fallback" style="width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
   }
-  return `<img class="team-logo" src="${esc(url)}" alt="" loading="lazy" width="${size}" height="${size}" style="width:${size}px;height:${size}px;" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span class="team-fallback" style="display:none;width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
+  return `<img class="team-logo" crossorigin="anonymous" src="${esc(url)}" alt="" loading="lazy" width="${size}" height="${size}" style="width:${size}px;height:${size}px;" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'" /><span class="team-fallback" style="display:none;width:${size}px;height:${size}px;" aria-hidden="true">${esc(initials)}</span>`;
 }
 
 function teamStackHTML(league, teamName, explicitUrl = null, size = 48, extraClass = "") {
@@ -2751,73 +2751,430 @@ async function copySlipText() {
   }
 }
 
-function shareSlipImage() {
+function drawRoundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function truncateCanvasText(ctx, text, maxWidth) {
+  const raw = String(text || "").trim();
+  if (!raw || ctx.measureText(raw).width <= maxWidth) return raw;
+  let cut = raw;
+  while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxWidth) {
+    cut = cut.slice(0, -1);
+  }
+  return `${cut}…`;
+}
+
+async function _fetchCanvasImageOnce(src, timeoutMs) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = setTimeout(() => ctrl && ctrl.abort(), timeoutMs);
+  try {
+    const isExternal = /^https?:\/\//i.test(src) && !src.startsWith(window.location.origin);
+    const resp = await fetch(src, {
+      mode: isExternal ? "cors" : "same-origin",
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const objUrl = URL.createObjectURL(blob);
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img.naturalWidth > 0 ? img : null);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(null);
+      };
+      img.src = objUrl;
+    });
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadCanvasImage(src, timeoutMs = 8000) {
+  if (!src) return null;
+  const first = await _fetchCanvasImageOnce(src, timeoutMs);
+  if (first) return first;
+  return await _fetchCanvasImageOnce(src, timeoutMs);
+}
+
+function drawClubCrestOrBadge(ctx, img, teamName, cx, cy, size) {
+  const r = size / 2;
+  ctx.save();
+  // Frosted circular glass well behind crest
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  ctx.stroke();
+
+  if (img) {
+    const pad = 4;
+    const box = size - pad * 2;
+    const scale = Math.min(box / img.naturalWidth, box / img.naturalHeight);
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+  } else {
+    const words = String(teamName || "?").trim().split(/\s+/).filter(Boolean);
+    const initials =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : String(teamName || "?").slice(0, 2).toUpperCase();
+    ctx.fillStyle = "rgba(181, 246, 3, 0.16)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#d9fc7a";
+    ctx.font = "700 18px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(initials, cx, cy + 1);
+  }
+  ctx.restore();
+}
+
+async function shareSlipImage() {
   if (!state.slip.length) {
     toast("Add games to your slip first");
     return;
   }
-  const cur = $("#slip-currency").value || "₦";
-  const stake = parseFloat($("#slip-stake").value) || 0;
-  const combOdds = $("#slip-comb-odds").textContent;
-  const combProb = $("#slip-comb-prob").textContent;
-  const ret = $("#slip-return").textContent;
 
-  const w = 800;
-  const rowH = 92;
-  const h = 230 + state.slip.length * rowH;
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
+  const shareBtn = $("#btn-share-slip-png");
+  const prevLabel = shareBtn ? shareBtn.textContent : "";
+  if (shareBtn) {
+    shareBtn.disabled = true;
+    shareBtn.textContent = "Creating PNG...";
+  }
 
-  const grad = ctx.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, "#0b120c");
-  grad.addColorStop(1, "#142116");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+  try {
+    const cur = $("#slip-currency")?.value || "₦";
+    const stake = parseFloat($("#slip-stake")?.value) || 0;
+    const combOdds = $("#slip-comb-odds")?.textContent || "-";
+    const combProb = $("#slip-comb-prob")?.textContent || "-";
+    const ret = $("#slip-return")?.textContent || "-";
+    const fontFamily = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
-  ctx.strokeStyle = "rgba(181, 246, 3, 0.4)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(20, 20, w - 40, h - 40);
+    const legMeta = state.slip.map((it) => {
+      const teams = resolveItemTeams(it);
+      const homeUrl = getTeamLogo(teams.leagueCode, teams.home, teams.homeLogo);
+      const awayUrl = getTeamLogo(teams.leagueCode, teams.away, teams.awayLogo);
+      return { it, teams, homeUrl, awayUrl };
+    });
 
-  ctx.fillStyle = "#b5f603";
-  ctx.font = "bold 30px sans-serif";
-  ctx.fillText("PitchIQ Bet Slip", 46, 70);
-  ctx.fillStyle = "#b4c6b4";
-  ctx.font = "18px sans-serif";
-  ctx.fillText(`${localIsoDate(0)} · ${state.slip.length} Selection(s) · 18+ Responsible Play`, 46, 100);
+    const [siteLogoImg, legLogos] = await Promise.all([
+      loadCanvasImage("static/logo.png", 8000),
+      Promise.all(
+        legMeta.map(async (m) => ({
+          homeImg: await loadCanvasImage(m.homeUrl, 8000),
+          awayImg: await loadCanvasImage(m.awayUrl, 8000),
+        }))
+      ),
+    ]);
 
-  let y = 135;
-  state.slip.forEach((it, idx) => {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
-    ctx.fillRect(42, y, w - 84, 76);
+    const w = 900;
+    const padX = 36;
+    const cardW = w - padX * 2;
+    const headerH = 114;
+    const rowH = 166;
+    const rowGap = 16;
+    const summaryH = 172;
+    const footerPad = 30;
+    const rowsBlockH = legMeta.length * rowH + Math.max(0, legMeta.length - 1) * rowGap;
+    const h = 32 + headerH + 18 + rowsBlockH + 24 + summaryH + footerPad;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+
+    // Deep obsidian green base gradient
+    const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+    bgGrad.addColorStop(0, "#070c08");
+    bgGrad.addColorStop(0.5, "#0b140d");
+    bgGrad.addColorStop(1, "#070c09");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Ambient iPhone-glass radial glows
+    const limeGlow = ctx.createRadialGradient(140, 90, 10, 140, 90, 420);
+    limeGlow.addColorStop(0, "rgba(181, 246, 3, 0.20)");
+    limeGlow.addColorStop(1, "rgba(181, 246, 3, 0)");
+    ctx.fillStyle = limeGlow;
+    ctx.fillRect(0, 0, w, h);
+
+    const skyGlow = ctx.createRadialGradient(w - 110, h - 140, 10, w - 110, h - 140, 380);
+    skyGlow.addColorStop(0, "rgba(56, 189, 248, 0.14)");
+    skyGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+    ctx.fillStyle = skyGlow;
+    ctx.fillRect(0, 0, w, h);
+
+    // Outer frosted glass frame
+    const frameX = 18;
+    const frameY = 18;
+    const frameW = w - 36;
+    const frameH = h - 36;
+    drawRoundRect(ctx, frameX, frameY, frameW, frameH, 30);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
     ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.stroke();
+
+    // Header glass bar
+    const hdrY = 34;
+    drawRoundRect(ctx, padX, hdrY, cardW, headerH, 22);
+    const hdrGrad = ctx.createLinearGradient(padX, hdrY, padX, hdrY + headerH);
+    hdrGrad.addColorStop(0, "rgba(255, 255, 255, 0.10)");
+    hdrGrad.addColorStop(1, "rgba(255, 255, 255, 0.03)");
+    ctx.fillStyle = hdrGrad;
+    ctx.fill();
     ctx.lineWidth = 1;
-    ctx.strokeRect(42, y, w - 84, 76);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+    ctx.stroke();
 
-    ctx.fillStyle = "#f4f7f3";
-    ctx.font = "bold 20px sans-serif";
-    ctx.fillText(`${idx + 1}. ${it.selection}`, 58, y + 32);
+    // Top specular catch-light on header
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(padX + 24, hdrY + 1);
+    ctx.lineTo(padX + cardW - 24, hdrY + 1);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.36)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
 
+    // Site Logo
+    if (siteLogoImg) {
+      const targetLogoH = 62;
+      const logoW = targetLogoH * (siteLogoImg.naturalWidth / siteLogoImg.naturalHeight);
+      ctx.drawImage(siteLogoImg, padX + 24, hdrY + 14, logoW, targetLogoH);
+      ctx.fillStyle = "#b4c6b4";
+      ctx.font = `500 14px ${fontFamily}`;
+      ctx.textBaseline = "middle";
+      ctx.fillText("AI Match Slip · 18+ Responsible Play", padX + 26, hdrY + 93);
+    } else {
+      ctx.fillStyle = "#b5f603";
+      ctx.font = `800 32px ${fontFamily}`;
+      ctx.textBaseline = "middle";
+      ctx.fillText("PitchIQ", padX + 24, hdrY + 46);
+      ctx.fillStyle = "#b4c6b4";
+      ctx.font = `500 14px ${fontFamily}`;
+      ctx.fillText("AI Match Slip · 18+ Responsible Play", padX + 24, hdrY + 84);
+    }
+
+    // Header right glass pill (date + selections count)
+    const countLabel = `${state.slip.length} ${state.slip.length === 1 ? "Match" : "Matches"}`;
+    const pillW = 216;
+    const pillH = 62;
+    const pillX = padX + cardW - pillW - 22;
+    const pillY = hdrY + (headerH - pillH) / 2;
+    drawRoundRect(ctx, pillX, pillY, pillW, pillH, 16);
+    ctx.fillStyle = "rgba(181, 246, 3, 0.12)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(181, 246, 3, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#d9fc7a";
+    ctx.font = `700 18px ${fontFamily}`;
+    ctx.fillText(countLabel, pillX + pillW - 18, pillY + 23);
     ctx.fillStyle = "#b4c6b4";
-    ctx.font = "16px sans-serif";
-    ctx.fillText(`${it.match} · ${formatKickoffLabel(it)}`, 58, y + 58);
+    ctx.font = `500 14px ${fontFamily}`;
+    ctx.fillText(localIsoDate(0), pillX + pillW - 18, pillY + 45);
+    ctx.textAlign = "left";
 
-    ctx.fillStyle = "#b5f603";
-    ctx.font = "bold 22px sans-serif";
-    ctx.fillText(`@ ${Number(it.odds).toFixed(2)}`, w - 135, y + 46);
-    y += rowH;
-  });
+    // Match selection frosted glass cards
+    let y = hdrY + headerH + 18;
+    legMeta.forEach(({ it, teams }, idx) => {
+      const { homeImg, awayImg } = legLogos[idx];
 
-  ctx.fillStyle = "#f4f7f3";
-  ctx.font = "bold 22px sans-serif";
-  ctx.fillText(`Odds: ${combOdds}   |   Chance: ${combProb}   |   Stake: ${cur}${stake}   |   Payout: ${ret}`, 46, y + 38);
-  ctx.fillStyle = "#8ca08d";
-  ctx.font = "15px sans-serif";
-  ctx.fillText("AI Beta predictions are never guaranteed. Only bet spare money you can afford to lose.", 46, y + 68);
+      drawRoundRect(ctx, padX, y, cardW, rowH, 22);
+      const cardGrad = ctx.createLinearGradient(padX, y, padX, y + rowH);
+      cardGrad.addColorStop(0, "rgba(255, 255, 255, 0.085)");
+      cardGrad.addColorStop(1, "rgba(255, 255, 255, 0.03)");
+      ctx.fillStyle = cardGrad;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.stroke();
 
-  canvas.toBlob(async (blob) => {
-    if (!blob) return;
+      // Subtle top catch-light
+      ctx.beginPath();
+      ctx.moveTo(padX + 22, y + 1);
+      ctx.lineTo(padX + cardW - 22, y + 1);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Top strip: #index, league & kickoff left; chance badge right
+      const leagueTag = it.league ? `${it.league} · ` : "";
+      const metaText = truncateCanvasText(ctx, `#${idx + 1} · ${leagueTag}${formatKickoffLabel(it)}`, cardW - 190);
+      ctx.fillStyle = "#b4c6b4";
+      ctx.font = `600 14px ${fontFamily}`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(metaText, padX + 22, y + 24);
+
+      if (it.prob_pct != null && Number.isFinite(Number(it.prob_pct))) {
+        const probLabel = `${Math.round(Number(it.prob_pct))}% AI Chance`;
+        const bW = 128;
+        const bH = 26;
+        const bX = padX + cardW - bW - 20;
+        const bY = y + 11;
+        drawRoundRect(ctx, bX, bY, bW, bH, 13);
+        ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.34)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "#bae6fd";
+        ctx.font = `700 12px ${fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.fillText(probLabel, bX + bW / 2, bY + 14);
+        ctx.textAlign = "left";
+      }
+
+      // Middle matchup row: Home Crest + Name  | VS |  Away Name + Crest
+      const rowMidY = y + 72;
+      const crestSize = 48;
+      const homeName = teams.home || String(it.match || "").split(" vs ")[0] || "Home";
+      const awayName = teams.away || String(it.match || "").split(" vs ")[1] || "";
+
+      if (awayName) {
+        const homeCx = padX + 48;
+        const awayCx = padX + cardW - 48;
+        const centerX = padX + cardW / 2;
+
+        drawClubCrestOrBadge(ctx, homeImg, homeName, homeCx, rowMidY, crestSize);
+        drawClubCrestOrBadge(ctx, awayImg, awayName, awayCx, rowMidY, crestSize);
+
+        // VS pill
+        drawRoundRect(ctx, centerX - 22, rowMidY - 14, 44, 28, 14);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+        ctx.stroke();
+        ctx.fillStyle = "#9eb3a0";
+        ctx.font = `700 12px ${fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.fillText("VS", centerX, rowMidY + 1);
+
+        // Team names
+        const maxTeamW = cardW / 2 - 122;
+        ctx.fillStyle = "#f4f7f3";
+        ctx.font = `700 19px ${fontFamily}`;
+        ctx.textAlign = "left";
+        ctx.fillText(truncateCanvasText(ctx, homeName, maxTeamW), homeCx + 36, rowMidY + 1);
+
+        ctx.textAlign = "right";
+        ctx.fillText(truncateCanvasText(ctx, awayName, maxTeamW), awayCx - 36, rowMidY + 1);
+        ctx.textAlign = "left";
+      } else {
+        const homeCx = padX + 48;
+        drawClubCrestOrBadge(ctx, homeImg, homeName, homeCx, rowMidY, crestSize);
+        ctx.fillStyle = "#f4f7f3";
+        ctx.font = `700 20px ${fontFamily}`;
+        ctx.fillText(truncateCanvasText(ctx, it.match || homeName, cardW - 140), homeCx + 38, rowMidY + 1);
+      }
+
+      // Bottom recessed glass pick bar
+      const pickBarY = y + 110;
+      const pickBarH = 40;
+      drawRoundRect(ctx, padX + 18, pickBarY, cardW - 36, pickBarH, 13);
+      ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.10)";
+      ctx.stroke();
+
+      const pickLabel = it.market ? `${it.market}: ${it.selection}` : String(it.selection || "");
+      ctx.fillStyle = "#f4f7f3";
+      ctx.font = `700 16px ${fontFamily}`;
+      ctx.fillText(truncateCanvasText(ctx, pickLabel, cardW - 190), padX + 34, pickBarY + 21);
+
+      ctx.fillStyle = "#b5f603";
+      ctx.font = `800 19px ${fontFamily}`;
+      ctx.textAlign = "right";
+      ctx.fillText(`@ ${Number(it.odds).toFixed(2)}`, padX + cardW - 34, pickBarY + 21);
+      ctx.textAlign = "left";
+
+      y += rowH + rowGap;
+    });
+
+    // Summary 4-tile glass footer
+    y += 8;
+    drawRoundRect(ctx, padX, y, cardW, summaryH, 22);
+    const sumGrad = ctx.createLinearGradient(padX, y, padX, y + summaryH);
+    sumGrad.addColorStop(0, "rgba(255, 255, 255, 0.09)");
+    sumGrad.addColorStop(1, "rgba(255, 255, 255, 0.03)");
+    ctx.fillStyle = sumGrad;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+    ctx.stroke();
+
+    const stats = [
+      { label: "TOTAL ODDS", value: combOdds, accent: false },
+      { label: "WIN CHANCE", value: combProb, accent: false },
+      { label: "STAKE", value: `${cur}${stake}`, accent: false },
+      { label: "EST. PAYOUT", value: ret, accent: true },
+    ];
+    const tileGap = 12;
+    const tileW = (cardW - 44 - tileGap * 3) / 4;
+    const tileY = y + 18;
+    const tileH = 88;
+    stats.forEach((st, i) => {
+      const tx = padX + 22 + i * (tileW + tileGap);
+      drawRoundRect(ctx, tx, tileY, tileW, tileH, 14);
+      ctx.fillStyle = st.accent ? "rgba(181, 246, 3, 0.13)" : "rgba(255, 255, 255, 0.05)";
+      ctx.fill();
+      ctx.strokeStyle = st.accent ? "rgba(181, 246, 3, 0.42)" : "rgba(255, 255, 255, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = "#9eb3a0";
+      ctx.font = `700 12px ${fontFamily}`;
+      ctx.fillText(st.label, tx + 16, tileY + 26);
+
+      ctx.fillStyle = st.accent ? "#b5f603" : "#f4f7f3";
+      ctx.font = `800 22px ${fontFamily}`;
+      ctx.fillText(truncateCanvasText(ctx, st.value, tileW - 28), tx + 16, tileY + 58);
+    });
+
+    ctx.fillStyle = "#8ca08d";
+    ctx.font = `500 13px ${fontFamily}`;
+    ctx.fillText(
+      "AI Beta predictions are never guaranteed. 18+ only — bet selectively with spare funds you can afford to lose.",
+      padX + 22,
+      y + 138
+    );
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) {
+      toast("Could not generate slip PNG");
+      return;
+    }
+
     const filename = `pitchiq-slip-${localIsoDate(0)}.png`;
     if (navigator.canShare && typeof File !== "undefined") {
       try {
@@ -2828,6 +3185,7 @@ function shareSlipImage() {
         }
       } catch (_) {}
     }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -2837,7 +3195,12 @@ function shareSlipImage() {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast(`Saved ${filename}`);
-  }, "image/png");
+  } finally {
+    if (shareBtn) {
+      shareBtn.disabled = false;
+      shareBtn.textContent = prevLabel || "Save Card PNG";
+    }
+  }
 }
 
 function readStaticSlips() {
