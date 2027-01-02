@@ -236,8 +236,55 @@ async function loadBootstrapPayload(cacheBust = false) {
   }
 }
 
+const UI_STATE_KEY = "pitchiq_ui_state";
+
+function loadUiState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_STATE_KEY) || "{}");
+    if (!raw || typeof raw !== "object") return;
+    if (["upcoming", "picks", "predictor", "stats"].includes(raw.currentTab)) state.currentTab = raw.currentTab;
+    if (["results", "slips", "tables", "accuracy"].includes(raw.statsSubtab)) state.statsSubtab = raw.statsSubtab;
+    if (["all", "live", "today", "tomorrow", "future"].includes(raw.timeFilter)) state.timeFilter = raw.timeFilter;
+    if (raw.picksMode) state.picksMode = raw.picksMode;
+    if (["all", "today", "tomorrow", "future"].includes(raw.picksTimeFilter)) state.picksTimeFilter = raw.picksTimeFilter;
+    if (Number.isInteger(raw.matchesPage) && raw.matchesPage >= 1) state.matchesPage = raw.matchesPage;
+    if (Number.isInteger(raw.picksPage) && raw.picksPage >= 1) state.picksPage = raw.picksPage;
+    if (Number.isInteger(raw.resultsPage) && raw.resultsPage >= 1) state.resultsPage = raw.resultsPage;
+  } catch (_) {}
+}
+
+function saveUiState() {
+  try {
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+      currentTab: state.currentTab,
+      statsSubtab: state.statsSubtab,
+      timeFilter: state.timeFilter,
+      picksMode: state.picksMode,
+      picksTimeFilter: state.picksTimeFilter,
+      matchesPage: state.matchesPage,
+      picksPage: state.picksPage,
+      resultsPage: state.resultsPage,
+    }));
+  } catch (_) {}
+}
+
+function syncUiControlsFromState() {
+  $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.currentTab));
+  $$(".m-nav-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.currentTab));
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${state.currentTab}`));
+
+  $$("#stats-subtabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === state.statsSubtab));
+  $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subview-${state.statsSubtab}`));
+
+  $$("#time-filter .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.time === state.timeFilter));
+  $$("#picks-mode .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.picksMode));
+  $$("#picks-time-filter .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.ptime === state.picksTimeFilter));
+}
+
 async function init(cacheBust = false) {
   if (!init._bound) {
+    loadUiState();
+    syncUiControlsFromState();
     initAgeGate();
     bindEvents();
     init._bound = true;
@@ -263,6 +310,12 @@ async function init(cacheBust = false) {
     state.lastRenderedDay = localIsoDate(0);
 
     renderAll();
+    if (state.currentTab === "predictor" && !$("#pred-home").options.length) {
+      loadPredictorTeams($("#pred-league").value || "E0");
+    }
+    if (state.currentTab === "stats") {
+      loadStatsSubtabContent(state.statsSubtab);
+    }
 
     // Immediately sync live games & new fixtures from ESPN, then auto-poll every 60s
     syncLiveWithESPN(true);
@@ -271,8 +324,6 @@ async function init(cacheBust = false) {
         const curDay = localIsoDate(0);
         if (state.lastRenderedDay && curDay !== state.lastRenderedDay) {
           state.lastRenderedDay = curDay;
-          state.matchesPage = 1;
-          state.picksPage = 1;
           initAgeGate();
         }
         syncLiveWithESPN(true);
@@ -390,6 +441,7 @@ function bindEvents() {
       btn.classList.add("active");
       state.timeFilter = btn.dataset.time;
       state.matchesPage = 1;
+      saveUiState();
       renderMatches();
     });
   });
@@ -400,6 +452,7 @@ function bindEvents() {
       btn.classList.add("active");
       state.picksTimeFilter = btn.dataset.ptime;
       state.picksPage = 1;
+      saveUiState();
       if (state.upcoming.length) rebuildDerivedPicks();
       renderSportyBetTickets();
       renderPicks();
@@ -409,6 +462,7 @@ function bindEvents() {
   if ($("#picks-league")) {
     $("#picks-league").addEventListener("change", () => {
       state.picksPage = 1;
+      saveUiState();
       if (state.upcoming.length) rebuildDerivedPicks();
       renderSportyBetTickets();
       renderPicks();
@@ -418,6 +472,7 @@ function bindEvents() {
   if ($("#picks-search")) {
     $("#picks-search").addEventListener("input", () => {
       state.picksPage = 1;
+      saveUiState();
       if (state.upcoming.length) rebuildDerivedPicks();
       renderSportyBetTickets();
       renderPicks();
@@ -430,16 +485,19 @@ function bindEvents() {
       btn.classList.add("active");
       state.picksMode = btn.dataset.mode;
       state.picksPage = 1;
+      saveUiState();
       renderPicks();
     });
   });
 
   $("#filter-league").addEventListener("change", () => {
     state.matchesPage = 1;
+    saveUiState();
     renderMatches();
   });
   $("#search-team").addEventListener("input", () => {
     state.matchesPage = 1;
+    saveUiState();
     renderMatches();
   });
 
@@ -492,6 +550,7 @@ function bindEvents() {
 
 async function switchTab(tab) {
   state.currentTab = tab;
+  saveUiState();
   $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".m-nav-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
@@ -507,6 +566,7 @@ async function switchTab(tab) {
 
 async function switchStatsSubtab(subtab) {
   state.statsSubtab = subtab;
+  saveUiState();
   $$("#stats-subtabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === subtab));
   $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subview-${subtab}`));
   await loadStatsSubtabContent(subtab);
@@ -729,6 +789,7 @@ function renderMatches() {
 
   const { pageItems, safePage } = paginateAndRender(pagEl, targetList, state.matchesPage, 12, (nextPage) => {
     state.matchesPage = nextPage;
+    saveUiState();
     renderMatches();
     const hd = $("#upcoming-heading");
     if (hd) hd.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1000,6 +1061,7 @@ function renderFullResults() {
   }
   const { pageItems, safePage } = paginateAndRender(pagEl, state.recentResults, state.resultsPage, 12, (nextPage) => {
     state.resultsPage = nextPage;
+    saveUiState();
     renderFullResults();
     grid.scrollIntoView({ behavior: "smooth", block: "start" });
   });
@@ -1116,6 +1178,7 @@ function renderPicks() {
 
   const { pageItems, safePage } = paginateAndRender(pagEl, list, state.picksPage, 15, (nextPage) => {
     state.picksPage = nextPage;
+    saveUiState();
     renderPicks();
     const bar = $("#picks-mode");
     if (bar) bar.scrollIntoView({ behavior: "smooth", block: "start" });
