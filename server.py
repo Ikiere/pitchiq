@@ -131,6 +131,7 @@ def api_bootstrap() -> Dict[str, Any]:
             },
             "upcoming": upcoming,
             "recent_results": engine.get_recent_results(),
+            "rolling_accuracy": engine.get_rolling_accuracy(days=30),
             "picks": engine.get_top_value_picks(),
             "sportybet": engine.get_sportybet_recommendations(),
             "teams": teams,
@@ -163,6 +164,7 @@ def api_live() -> Dict[str, Any]:
             "last_updated": engine.last_updated,
             "upcoming": upcoming,
             "recent_results": engine.get_recent_results(),
+            "rolling_accuracy": engine.get_rolling_accuracy(days=30),
             "picks": engine.get_top_value_picks(),
             "sportybet": engine.get_sportybet_recommendations(),
             "logos": engine.team_logos,
@@ -224,6 +226,11 @@ def api_backtest() -> Dict[str, Any]:
         return engine.backtest
 
 
+@app.get("/api/event_summary")
+def api_event_summary(league: str = Query(...), event_id: str = Query(...)) -> Dict[str, Any]:
+    return espn_sync.fetch_event_summary(league, event_id)
+
+
 class OddsCheckRequest(BaseModel):
     prob: float
     odds: float
@@ -240,6 +247,15 @@ def api_evaluate(req: OddsCheckRequest) -> Dict[str, Any]:
 
 class SlipItem(BaseModel):
     fixture_id: Optional[str] = None
+    code: Optional[str] = None
+    date: Optional[str] = None
+    time: Optional[str] = None
+    status: Optional[str] = None
+    league_code: Optional[str] = None
+    home: Optional[str] = None
+    away: Optional[str] = None
+    home_logo: Optional[str] = None
+    away_logo: Optional[str] = None
     match: str
     league: str
     market: str

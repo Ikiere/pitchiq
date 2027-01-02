@@ -129,6 +129,7 @@ def export_bundle(out_dir: str = DIST_DIR) -> Dict[str, Any]:
         },
         "upcoming": upcoming,
         "recent_results": engine.get_recent_results(),
+        "rolling_accuracy": engine.get_rolling_accuracy(days=30),
         "picks": engine.get_top_value_picks(),
         "sportybet": engine.get_sportybet_recommendations(),
         "teams": teams,

@@ -1585,7 +1585,7 @@ class PitchIQEngine:
         high_prob_list.sort(key=lambda x: x["prob_pct"], reverse=True)
         return {"value_picks": value_list[:35], "high_probability": high_prob_list[:30]}
 
-    def get_recent_results(self, days: int = 3, limit: int = 24) -> List[Dict[str, Any]]:
+    def get_recent_results(self, days: int = 30, limit: int = 90) -> List[Dict[str, Any]]:
         """Return recently completed matches (with final score and whether PitchIQ's lean won)."""
         cutoff = dt.date.today() - dt.timedelta(days=days)
         recent: List[MatchRecord] = []
@@ -1618,6 +1618,93 @@ class PitchIQEngine:
                 "won": won,
             })
         return out
+
+    def get_rolling_accuracy(self, days: int = 30) -> Dict[str, Any]:
+        """Compute rolling Yesterday / 7-day / 30-day market hit rates from completed fixtures."""
+        today = dt.date.today()
+        yesterday = today - dt.timedelta(days=1)
+        cut_7 = today - dt.timedelta(days=7)
+        cut_30 = today - dt.timedelta(days=days)
+
+        windows = {
+            "yesterday": {"games": 0, "won": 0},
+            "last_7d": {"games": 0, "won": 0},
+            "last_30d": {"games": 0, "won": 0},
+        }
+        mkt_stats = {
+            "Best Pick": {"games": 0, "won": 0},
+            "1X2": {"games": 0, "won": 0},
+            "Double Chance": {"games": 0, "won": 0},
+            "Over 1.5 Goals": {"games": 0, "won": 0},
+            "GG / NG": {"games": 0, "won": 0},
+        }
+
+        for matches in self.matches_by_league.values():
+            model = None
+            for m in reversed(matches):
+                if m.date < cut_30:
+                    break
+                if m.date >= today:
+                    continue
+                if model is None:
+                    model = self.models.get(m.league)
+                if not model:
+                    continue
+                pred = model.predict(m.home, m.away)
+                mk = pred["markets"]
+                best_code = pred["best_pick"]["code"]
+                best_won = grade_pick(best_code, m.fthg, m.ftag)
+
+                if best_won is not None:
+                    windows["last_30d"]["games"] += 1
+                    windows["last_30d"]["won"] += 1 if best_won else 0
+                    if m.date >= cut_7:
+                        windows["last_7d"]["games"] += 1
+                        windows["last_7d"]["won"] += 1 if best_won else 0
+                    if m.date == yesterday:
+                        windows["yesterday"]["games"] += 1
+                        windows["yesterday"]["won"] += 1 if best_won else 0
+                    mkt_stats["Best Pick"]["games"] += 1
+                    mkt_stats["Best Pick"]["won"] += 1 if best_won else 0
+
+                # 1X2 top pick
+                c1x2 = "H" if mk["1x2"]["H"]["prob"] >= mk["1x2"]["A"]["prob"] else "A"
+                w1x2 = grade_pick(c1x2, m.fthg, m.ftag)
+                if w1x2 is not None:
+                    mkt_stats["1X2"]["games"] += 1
+                    mkt_stats["1X2"]["won"] += 1 if w1x2 else 0
+
+                # Double Chance top pick
+                cdc = "1X" if mk["double_chance"]["1X"]["prob"] >= mk["double_chance"]["X2"]["prob"] else "X2"
+                wdc = grade_pick(cdc, m.fthg, m.ftag)
+                if wdc is not None:
+                    mkt_stats["Double Chance"]["games"] += 1
+                    mkt_stats["Double Chance"]["won"] += 1 if wdc else 0
+
+                # Over 1.5 Goals
+                wo15 = grade_pick("O1.5", m.fthg, m.ftag)
+                if wo15 is not None:
+                    mkt_stats["Over 1.5 Goals"]["games"] += 1
+                    mkt_stats["Over 1.5 Goals"]["won"] += 1 if wo15 else 0
+
+                # GG / NG
+                cgg = "GG" if mk["btts"]["yes"]["prob"] >= mk["btts"]["no"]["prob"] else "NG"
+                wgg = grade_pick(cgg, m.fthg, m.ftag)
+                if wgg is not None:
+                    mkt_stats["GG / NG"]["games"] += 1
+                    mkt_stats["GG / NG"]["won"] += 1 if wgg else 0
+
+        def _fmt(st: Dict[str, int]) -> Dict[str, Any]:
+            g = st["games"]
+            w = st["won"]
+            return {"games": g, "won": w, "pct": round(100.0 * w / g, 1) if g else 0.0}
+
+        return {
+            "yesterday": _fmt(windows["yesterday"]),
+            "last_7d": _fmt(windows["last_7d"]),
+            "last_30d": _fmt(windows["last_30d"]),
+            "by_market": [{"market": name, **_fmt(st)} for name, st in mkt_stats.items()],
+        }
 
     def get_sportybet_recommendations(self) -> Dict[str, Any]:
         """
@@ -1815,6 +1902,7 @@ class PitchIQEngine:
                         "match": lg["match"],
                         "league": lg["league_name"],
                         "market": lg["market"],
+                        "code": lg["code"],
                         "selection": lg["selection"],
                         "prob_pct": lg["prob_pct"],
                         "fair_odds": lg["fair_odds"],

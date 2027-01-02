@@ -137,6 +137,35 @@
           <button class="seg-btn" data-mode="value">Value (+EV)</button>
         </div>
 
+        <div class="custom-slip-bar" id="custom-slip-builder">
+          <div class="field">
+            <label for="csb-risk">Slip Style</label>
+            <select id="csb-risk" class="control-select">
+              <option value="safe">Super Safe (Highest Hit Rate)</option>
+              <option value="balanced" selected>Balanced Multi-Market</option>
+              <option value="upside">Higher Odds Targets</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="csb-count">Number of Games</label>
+            <select id="csb-count" class="control-select">
+              <option value="2">2 Games</option>
+              <option value="3" selected>3 Games</option>
+              <option value="4">4 Games</option>
+              <option value="5">5 Games</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="csb-timing">Match Window</label>
+            <select id="csb-timing" class="control-select">
+              <option value="all" selected>Today First</option>
+              <option value="today">Live &amp; Today Only</option>
+              <option value="future">All Next 14 Days</option>
+            </select>
+          </div>
+          <button type="button" class="btn-primary" id="btn-build-custom-slip">Build My Slip</button>
+        </div>
+
         <div id="sportybet-tickets" class="tickets-grid"></div>
 
         <!-- Desktop Table -->
@@ -210,6 +239,7 @@
         </div>
 
         <div class="subview active" id="subview-results">
+          <div id="rolling-accuracy-panel" class="rolling-panel"></div>
           <div id="results-full-grid" class="recent-grid"></div>
           <div class="pagination-bar" id="results-pagination" hidden></div>
         </div>
@@ -408,6 +438,7 @@
     </div>
     <div class="slip-items" id="slip-items"></div>
     <div class="slip-footer">
+      <div class="slip-risk-banner" id="slip-risk-banner" hidden></div>
       <div class="slip-row">
         <span>Stake</span>
         <div class="stake-input-wrap">
@@ -419,11 +450,19 @@
           <input type="number" id="slip-stake" min="1" step="100" value="1000" class="control-input tabular" />
         </div>
       </div>
+      <div class="slip-row">
+        <label for="slip-budget" class="small muted">Weekly Budget <span id="slip-stake-hint" class="text-emerald"></span></label>
+        <input type="number" id="slip-budget" min="0" step="500" placeholder="Optional" class="control-input tabular" style="width:110px; min-width:110px; padding:6px 9px;" />
+      </div>
       <div class="slip-summary-grid">
         <div><span class="muted small">Total Odds</span><strong class="tabular" id="slip-comb-odds">1.00</strong></div>
         <div><span class="muted small">Chance All Win</span><strong class="tabular" id="slip-comb-prob">0.0%</strong></div>
         <div><span class="muted small">Possible Payout</span><strong class="tabular text-emerald" id="slip-return">₦0</strong></div>
         <div><span class="muted small">Odds Value</span><strong class="tabular" id="slip-ev">0.0%</strong></div>
+      </div>
+      <div class="slip-share-row">
+        <button type="button" class="btn-ghost" id="btn-copy-slip">Copy Text</button>
+        <button type="button" class="btn-ghost" id="btn-share-slip-png">Share Card PNG</button>
       </div>
       <div class="slip-actions">
         <button class="btn-ghost" id="btn-clear-slip">Clear</button>

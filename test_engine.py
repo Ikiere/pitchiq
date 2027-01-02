@@ -14,7 +14,7 @@ from engine import (
     grade_pick,
     run_backtest,
 )
-from espn_sync import american_to_decimal, map_espn_team
+from espn_sync import american_to_decimal, map_espn_team, parse_espn_summary
 from server import app
 
 
@@ -180,6 +180,36 @@ class EngineMathTests(unittest.TestCase):
         self.assertIn("News check:", ins["news_alert"])
         self.assertEqual(len(ins["news_headlines"]), 1)
 
+    def test_parse_espn_summary_lineups_and_injuries(self):
+        fake_summary = {
+            "rosters": [
+                {
+                    "homeAway": "home",
+                    "formation": "4-2-3-1",
+                    "roster": [
+                        {"starter": True, "jersey": str(i), "athlete": {"shortName": f"H Player {i}"}, "position": {"abbreviation": "M"}}
+                        for i in range(1, 12)
+                    ],
+                },
+                {
+                    "homeAway": "away",
+                    "formation": "4-3-3",
+                    "roster": [
+                        {"starter": True, "jersey": str(i), "athlete": {"shortName": f"A Player {i}"}, "position": {"abbreviation": "F"}}
+                        for i in range(1, 12)
+                    ],
+                },
+            ],
+            "injuries": [
+                {"team": {"displayName": "Home FC"}, "injuries": [{"athlete": {"shortName": "J. Doe"}, "status": "Out"}]}
+            ],
+        }
+        parsed = parse_espn_summary(fake_summary)
+        self.assertTrue(parsed["lineups_confirmed"])
+        self.assertEqual(parsed["rosters"]["home"]["formation"], "4-2-3-1")
+        self.assertEqual(len(parsed["rosters"]["away"]["starters"]), 11)
+        self.assertEqual(len(parsed["injuries"]), 1)
+
 
 class ServerIntegrationTests(unittest.TestCase):
     @classmethod
@@ -200,6 +230,9 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(data["overview"]["seasons_loaded"], 3)
         self.assertIn("sportybet", data)
         self.assertIn("suggested_tickets", data["sportybet"])
+        self.assertIn("rolling_accuracy", data)
+        self.assertIn("last_30d", data["rolling_accuracy"])
+        self.assertIn("by_market", data["rolling_accuracy"])
 
         r_sb = self.client.get("/api/sportybet")
         self.assertEqual(r_sb.status_code, 200)

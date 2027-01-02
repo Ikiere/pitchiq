@@ -11,6 +11,8 @@ const state = {
   recentResults: [],
   picks: { value_picks: [], high_probability: [] },
   sportybet: { singles: [], safe_legs: [], suggested_tickets: [] },
+  rollingAccuracy: null,
+  lineupsCache: {},
   teams: {},
   logos: {},
   tables: {},
@@ -24,6 +26,7 @@ const state = {
   picksPage: 1,
   resultsPage: 1,
   lastRenderedDay: "",
+  budget: localStorage.getItem("pitchiq_budget") || "",
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
 };
 
@@ -246,6 +249,7 @@ async function init(cacheBust = false) {
     state.leagues = boot.overview.leagues || [];
     state.upcoming = filterOutStaleMatches(boot.upcoming || []);
     state.recentResults = mergeStoredResults(boot.recent_results || []);
+    state.rollingAccuracy = boot.rolling_accuracy || null;
     state.picks = boot.picks || { value_picks: [], high_probability: [] };
     state.sportybet = boot.sportybet || { singles: [], safe_legs: [], suggested_tickets: [] };
     state.teams = boot.teams || {};
@@ -359,7 +363,12 @@ function renderAll() {
   }
   renderSportyBetTickets();
   renderPicks();
+  renderRollingAccuracy();
   renderFullResults();
+  renderSlip();
+  if (state.currentTab === "stats" && state.statsSubtab === "slips") {
+    loadSavedSlips();
+  }
 }
 
 function bindEvents() {
@@ -442,6 +451,24 @@ function bindEvents() {
   $("#match-modal").addEventListener("click", (e) => {
     if (e.target.id === "match-modal") closeModal();
   });
+
+  if ($("#btn-build-custom-slip")) {
+    $("#btn-build-custom-slip").addEventListener("click", buildCustomSlip);
+  }
+  if ($("#slip-budget")) {
+    $("#slip-budget").value = state.budget;
+    $("#slip-budget").addEventListener("input", (e) => {
+      state.budget = e.target.value;
+      try { localStorage.setItem("pitchiq_budget", state.budget); } catch (_) {}
+      updateSlipTotals();
+    });
+  }
+  if ($("#btn-copy-slip")) {
+    $("#btn-copy-slip").addEventListener("click", copySlipText);
+  }
+  if ($("#btn-share-slip-png")) {
+    $("#btn-share-slip-png").addEventListener("click", shareSlipImage);
+  }
 
   $("#btn-open-slip").addEventListener("click", () => { $("#slip-drawer").hidden = false; });
   $("#btn-close-slip").addEventListener("click", () => { $("#slip-drawer").hidden = true; });
@@ -730,6 +757,7 @@ function wireMatchCards(container, list) {
       const mktOdds = bp.code === "H" ? mo.H : (bp.code === "A" ? mo.A : (bp.code === "O2.5" ? mo.O25 : null));
       addToSlip({
         fixture_id: fx.id,
+        code: bp.code,
         date: fx.date,
         time: fx.time,
         status: fx.status,
@@ -925,6 +953,37 @@ function renderRecentStrip() {
   }
   sec.hidden = false;
   grid.innerHTML = state.recentResults.slice(0, 6).map(resultCardHTML).join("");
+}
+
+function renderRollingAccuracy() {
+  const wrap = $("#rolling-accuracy-panel");
+  if (!wrap) return;
+  const ra = state.rollingAccuracy;
+  if (!ra || !ra.last_30d) {
+    wrap.innerHTML = "";
+    return;
+  }
+
+  const fmtBox = (title, obj, sub) => `
+    <div class="kpi-box">
+      <div class="kpi-label">${esc(title)}</div>
+      <div class="kpi-val text-emerald">${obj.games ? `${obj.pct}%` : "—"}</div>
+      <div class="kpi-sub tabular">${obj.games ? `${obj.won}/${obj.games} won · ${sub}` : `0 graded · ${sub}`}</div>
+    </div>
+  `;
+
+  const mkts = (ra.by_market || []).map((m) => `
+    <span class="status-chip"><strong>${esc(m.market)}</strong> ${m.games ? `${m.pct}% (${m.won}/${m.games})` : "—"}</span>
+  `).join("");
+
+  wrap.innerHTML = `
+    <div class="kpi-grid" style="margin-bottom:0;">
+      ${fmtBox("Yesterday Picks", ra.yesterday || { games: 0, won: 0, pct: 0 }, "Last 24h")}
+      ${fmtBox("Last 7 Days", ra.last_7d || { games: 0, won: 0, pct: 0 }, "Weekly form")}
+      ${fmtBox("Last 30 Days", ra.last_30d || { games: 0, won: 0, pct: 0 }, "Monthly tracker")}
+    </div>
+    ${mkts ? `<div class="rolling-markets-row">${mkts}</div>` : ""}
+  `;
 }
 
 function renderFullResults() {
@@ -1166,6 +1225,7 @@ function renderPicks() {
       const od = parseFloat(mInp?.value) || parseFloat(dInp?.value) || p.odds || p.fair_odds;
       addToSlip({
         fixture_id: p.fixture_id,
+        code: p.code,
         date: p.date,
         time: p.time,
         status: p.status,
@@ -1202,25 +1262,25 @@ function buildDetailHTML(p, containerId) {
 
   const hc = mk.handicap || {};
   const marketRows = [
-    { market: "1X2", label: `${p.home} Win (1)`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
-    { market: "1X2", label: `Draw (X)`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
-    { market: "1X2", label: `${p.away} Win (2)`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
-    { market: "Double Chance", label: `${p.home} or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
-    { market: "Double Chance", label: `Draw or ${p.away} (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
-    { market: "Double Chance", label: `${p.home} or ${p.away} (12)`, prob: mk.double_chance["12"].prob, pct: mk.double_chance["12"].pct, fair: mk.double_chance["12"].fair_odds, sharp: sp["12"] ? sp["12"] / 100 : null, odds: "" },
-    { market: "Over/Under", label: "Over 1.5 Goals", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
-    { market: "Over/Under", label: "Over 2.5 Goals", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
-    { market: "Over/Under", label: "Under 2.5 Goals", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
-    { market: "Over/Under", label: "Under 3.5 Goals", prob: mk.over_under["3.5"].under.prob, pct: mk.over_under["3.5"].under.pct, fair: mk.over_under["3.5"].under.fair_odds, sharp: null, odds: "" },
-    { market: "GG / NG", label: "GG (Both Teams Score)", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
-    { market: "GG / NG", label: "NG (Clean Sheet / No GG)", prob: mk.btts.no.prob, pct: mk.btts.no.pct, fair: mk.btts.no.fair_odds, sharp: null, odds: "" },
-    { market: "Handicap", label: `${p.home} (0 Handicap / DNB)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
-    { market: "Handicap", label: `${p.away} (0 Handicap / DNB)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
+    { market: "1X2", code: "H", label: `${p.home} Win (1)`, prob: mk["1x2"].H.prob, pct: mk["1x2"].H.pct, fair: mk["1x2"].H.fair_odds, sharp: sp.H ? sp.H / 100 : null, odds: mo.H || "" },
+    { market: "1X2", code: "D", label: `Draw (X)`, prob: mk["1x2"].D.prob, pct: mk["1x2"].D.pct, fair: mk["1x2"].D.fair_odds, sharp: sp.D ? sp.D / 100 : null, odds: mo.D || "" },
+    { market: "1X2", code: "A", label: `${p.away} Win (2)`, prob: mk["1x2"].A.prob, pct: mk["1x2"].A.pct, fair: mk["1x2"].A.fair_odds, sharp: sp.A ? sp.A / 100 : null, odds: mo.A || "" },
+    { market: "Double Chance", code: "1X", label: `${p.home} or Draw (1X)`, prob: mk.double_chance["1X"].prob, pct: mk.double_chance["1X"].pct, fair: mk.double_chance["1X"].fair_odds, sharp: sp["1X"] ? sp["1X"] / 100 : null, odds: "" },
+    { market: "Double Chance", code: "X2", label: `Draw or ${p.away} (X2)`, prob: mk.double_chance["X2"].prob, pct: mk.double_chance["X2"].pct, fair: mk.double_chance["X2"].fair_odds, sharp: sp.X2 ? sp.X2 / 100 : null, odds: "" },
+    { market: "Double Chance", code: "12", label: `${p.home} or ${p.away} (12)`, prob: mk.double_chance["12"].prob, pct: mk.double_chance["12"].pct, fair: mk.double_chance["12"].fair_odds, sharp: sp["12"] ? sp["12"] / 100 : null, odds: "" },
+    { market: "Over/Under", code: "O1.5", label: "Over 1.5 Goals", prob: mk.over_under["1.5"].over.prob, pct: mk.over_under["1.5"].over.pct, fair: mk.over_under["1.5"].over.fair_odds, sharp: null, odds: "" },
+    { market: "Over/Under", code: "O2.5", label: "Over 2.5 Goals", prob: mk.over_under["2.5"].over.prob, pct: mk.over_under["2.5"].over.pct, fair: mk.over_under["2.5"].over.fair_odds, sharp: sp.O25 ? sp.O25 / 100 : null, odds: mo.O25 || "" },
+    { market: "Over/Under", code: "U2.5", label: "Under 2.5 Goals", prob: mk.over_under["2.5"].under.prob, pct: mk.over_under["2.5"].under.pct, fair: mk.over_under["2.5"].under.fair_odds, sharp: sp.U25 ? sp.U25 / 100 : null, odds: mo.U25 || "" },
+    { market: "Over/Under", code: "U3.5", label: "Under 3.5 Goals", prob: mk.over_under["3.5"].under.prob, pct: mk.over_under["3.5"].under.pct, fair: mk.over_under["3.5"].under.fair_odds, sharp: null, odds: "" },
+    { market: "GG / NG", code: "GG", label: "GG (Both Teams Score)", prob: mk.btts.yes.prob, pct: mk.btts.yes.pct, fair: mk.btts.yes.fair_odds, sharp: null, odds: "" },
+    { market: "GG / NG", code: "NG", label: "NG (Clean Sheet / No GG)", prob: mk.btts.no.prob, pct: mk.btts.no.pct, fair: mk.btts.no.fair_odds, sharp: null, odds: "" },
+    { market: "Handicap", code: "H0", label: `${p.home} (0 Handicap / DNB)`, prob: mk.dnb.H.prob, pct: mk.dnb.H.pct, fair: mk.dnb.H.fair_odds, sharp: sp.DNB_H ? sp.DNB_H / 100 : null, odds: "" },
+    { market: "Handicap", code: "A0", label: `${p.away} (0 Handicap / DNB)`, prob: mk.dnb.A.prob, pct: mk.dnb.A.pct, fair: mk.dnb.A.fair_odds, sharp: sp.DNB_A ? sp.DNB_A / 100 : null, odds: "" },
     ...(hc["H-1.5"] ? [
-      { market: "Handicap", label: `${p.home} -1.5 Handicap`, prob: hc["H-1.5"].prob, pct: hc["H-1.5"].pct, fair: hc["H-1.5"].fair_odds, sharp: null, odds: "" },
-      { market: "Handicap", label: `${p.away} +1.5 Handicap`, prob: hc["A+1.5"].prob, pct: hc["A+1.5"].pct, fair: hc["A+1.5"].fair_odds, sharp: null, odds: "" },
-      { market: "Handicap", label: `${p.home} +1.5 Handicap`, prob: hc["H+1.5"].prob, pct: hc["H+1.5"].pct, fair: hc["H+1.5"].fair_odds, sharp: null, odds: "" },
-      { market: "Handicap", label: `${p.away} -1.5 Handicap`, prob: hc["A-1.5"].prob, pct: hc["A-1.5"].pct, fair: hc["A-1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", code: "H-1.5", label: `${p.home} -1.5 Handicap`, prob: hc["H-1.5"].prob, pct: hc["H-1.5"].pct, fair: hc["H-1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", code: "A+1.5", label: `${p.away} +1.5 Handicap`, prob: hc["A+1.5"].prob, pct: hc["A+1.5"].pct, fair: hc["A+1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", code: "H+1.5", label: `${p.home} +1.5 Handicap`, prob: hc["H+1.5"].prob, pct: hc["H+1.5"].pct, fair: hc["H+1.5"].fair_odds, sharp: null, odds: "" },
+      { market: "Handicap", code: "A-1.5", label: `${p.away} -1.5 Handicap`, prob: hc["A-1.5"].prob, pct: hc["A-1.5"].pct, fair: hc["A-1.5"].fair_odds, sharp: null, odds: "" },
     ] : []),
   ];
 
@@ -1248,7 +1308,7 @@ function buildDetailHTML(p, containerId) {
     for (let j = 0; j < 6; j++) {
       const val = mk.score_matrix[i][j];
       const alpha = maxMat > 0 ? Math.min(0.82, (val / maxMat) * 0.78 + 0.05) : 0.05;
-      matHTML += `<td style="background:rgba(34,197,94,${alpha.toFixed(2)}); color:${alpha > 0.45 ? "#062110" : "#f2f6f4"}; font-weight:${alpha > 0.45 ? 700 : 400};">${(val * 100).toFixed(0)}%</td>`;
+      matHTML += `<td style="background:rgba(181,246,3,${alpha.toFixed(2)}); color:${alpha > 0.45 ? "#071302" : "#f4f7f3"}; font-weight:${alpha > 0.45 ? 700 : 400};">${(val * 100).toFixed(0)}%</td>`;
     }
     matHTML += `</tr>`;
   }
@@ -1290,6 +1350,11 @@ function buildDetailHTML(p, containerId) {
     </div>
 
     ${aiBoxHTML}
+
+    <div class="detail-box" id="${containerId}-lineups-box">
+      <h4>Lineups &amp; Injury Report</h4>
+      <p class="muted small">Checking ESPN pre-match lineups &amp; injuries...</p>
+    </div>
 
     <div class="detail-grid">
       <div class="detail-box">
@@ -1347,6 +1412,7 @@ function wireDetailInteractions(containerEl, p, marketRows) {
       const od = parseFloat(inp?.value) || r.fair;
       addToSlip({
         fixture_id: p.id || null,
+        code: r.code,
         date: p.date || "",
         time: p.time || "",
         status: p.status || "pre",
@@ -1367,6 +1433,102 @@ function wireDetailInteractions(containerEl, p, marketRows) {
   });
 }
 
+function parseEspnSummaryJS(data) {
+  const rosters = { home: null, away: null };
+  (data.rosters || []).forEach((tr) => {
+    const side = (tr.homeAway || "").toLowerCase();
+    if (side !== "home" && side !== "away") return;
+    const starters = [];
+    (tr.roster || []).forEach((entry) => {
+      const ath = entry.athlete || {};
+      const name = (ath.shortName || ath.displayName || "").trim();
+      if (!name) return;
+      if (entry.starter) {
+        starters.push({
+          name,
+          jersey: String(entry.jersey || ""),
+          pos: ((entry.position || {}).abbreviation || "").trim(),
+        });
+      }
+    });
+    rosters[side] = { formation: (tr.formation || "").trim(), starters: starters.slice(0, 11) };
+  });
+  const injuries = [];
+  (data.injuries || []).forEach((grp) => {
+    const tName = ((grp.team || {}).displayName || "").trim();
+    (grp.injuries || []).forEach((inj) => {
+      const ath = inj.athlete || {};
+      const pname = (ath.shortName || ath.displayName || "").trim();
+      if (pname) injuries.push({ team: tName, player: pname, status: inj.status || "Out / Doubtful" });
+    });
+  });
+  const homeOk = Boolean(rosters.home && rosters.home.starters.length >= 7);
+  const awayOk = Boolean(rosters.away && rosters.away.starters.length >= 7);
+  return { lineups_confirmed: homeOk && awayOk, rosters, injuries: injuries.slice(0, 12) };
+}
+
+async function fetchAndRenderMatchLineups(p) {
+  const box = $("#modal-lineups-box");
+  if (!box) return;
+  const parts = String(p.id || "").split("-");
+  const espnId = parts[parts.length - 1];
+  if (!/^\d{5,}$/.test(espnId)) {
+    box.innerHTML = `<h4>Lineups &amp; Injury Report</h4><p class="muted small">Lineups are released ~45–60 minutes before kickoff.</p>`;
+    return;
+  }
+  const cacheKey = `${p.league}:${espnId}`;
+  try {
+    let summary = state.lineupsCache[cacheKey];
+    if (!summary) {
+      if (!state.staticMode) {
+        summary = await apiGet(`api/event_summary?league=${encodeURIComponent(p.league)}&event_id=${encodeURIComponent(espnId)}`);
+      } else {
+        await ensureRatingsLoaded();
+        const slug = (state.espnSlugs || {})[p.league];
+        if (!slug) throw new Error("No slug");
+        const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/summary?event=${espnId}`);
+        if (!res.ok) throw new Error("Summary HTTP " + res.status);
+        summary = parseEspnSummaryJS(await res.json());
+      }
+      state.lineupsCache[cacheKey] = summary;
+    }
+    if (!box.isConnected) return;
+    if (!summary.lineups_confirmed && !(summary.injuries && summary.injuries.length)) {
+      box.innerHTML = `<h4>Lineups &amp; Injury Report</h4><p class="muted small">Confirmed Starting XIs are not published yet (usually released 45–60 mins before kickoff).</p>`;
+      return;
+    }
+    const renderSide = (title, info) => {
+      if (!info || !info.starters.length) return `<div class="lineup-col"><h5>${esc(title)}</h5><p class="muted small">Pending</p></div>`;
+      return `
+        <div class="lineup-col">
+          <h5>${esc(title)} ${info.formation ? `<span class="mkt-tag">${esc(info.formation)}</span>` : ""}</h5>
+          <ul class="lineup-list">
+            ${info.starters.map((pl) => `<li>${pl.jersey ? `#${esc(pl.jersey)} ` : ""}${esc(pl.name)} ${pl.pos ? `<span class="muted">(${esc(pl.pos)})</span>` : ""}</li>`).join("")}
+          </ul>
+        </div>
+      `;
+    };
+    const injHTML = summary.injuries && summary.injuries.length
+      ? `<div class="news-alert" style="margin-top:10px;">Absences / Injuries: ${summary.injuries.map((x) => `${esc(x.player)} (${esc(x.status)})`).join(", ")}</div>`
+      : "";
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h4 style="margin-bottom:0;">Starting Lineups &amp; Injuries</h4>
+        ${summary.lineups_confirmed ? `<span class="day-tag day-today">Lineups Confirmed</span>` : `<span class="conf-badge conf-low">Early Team Notes</span>`}
+      </div>
+      <div class="lineup-grid">
+        ${renderSide(p.home, summary.rosters && summary.rosters.home)}
+        ${renderSide(p.away, summary.rosters && summary.rosters.away)}
+      </div>
+      ${injHTML}
+    `;
+  } catch (_) {
+    if (box.isConnected) {
+      box.innerHTML = `<h4>Lineups &amp; Injury Report</h4><p class="muted small">Lineups are not available yet for this fixture.</p>`;
+    }
+  }
+}
+
 function openMatchModal(p) {
   $("#modal-league").textContent = `${p.league_name} · ${p.status === "in" ? `LIVE ${p.clock || ""}` : formatMatchDate(p.date, p.time)}`;
   $("#modal-title").textContent = p.status === "in" && p.home_score !== null
@@ -1378,6 +1540,7 @@ function openMatchModal(p) {
   body.innerHTML = html;
   wireDetailInteractions(body, p, marketRows);
   $("#match-modal").hidden = false;
+  fetchAndRenderMatchLineups(p);
 }
 
 function closeModal() {
@@ -1783,6 +1946,7 @@ function rebuildDerivedPicks() {
       breakeven_odds: Number((1 / Math.max(0.01, combProb)).toFixed(2)),
       items: legs.map((lg) => ({
         fixture_id: lg.fixture_id, date: lg.date, time: lg.time, status: lg.status,
+        code: lg.code,
         league_code: lg.league, home: lg.home, away: lg.away,
         home_logo: lg.home_logo || "", away_logo: lg.away_logo || "",
         match: lg.match, league: lg.league_name,
@@ -1812,6 +1976,113 @@ function rebuildDerivedPicks() {
   state.sportybet = { singles: singles.slice(0, 25), safe_legs: safeLegs, by_market: byMarket, suggested_tickets: tickets };
 }
 
+function buildCustomSlip() {
+  const risk = $("#csb-risk") ? $("#csb-risk").value : "balanced";
+  const count = Math.max(2, Math.min(5, Number($("#csb-count") ? $("#csb-count").value : 3) || 3));
+  const timing = $("#csb-timing") ? $("#csb-timing").value : "all";
+  const today = localIsoDate(0);
+  const tomorrow = localIsoDate(1);
+
+  const poolMatches = (state.upcoming || []).filter((m) => {
+    if (m.status === "post") return false;
+    if (m.status === "pre" && (m.date || "") < today) return false;
+    return matchesTimingFilter(m, timing, today, tomorrow);
+  });
+
+  if (!poolMatches.length) {
+    toast("No matches found for that timing window");
+    return;
+  }
+
+  const candidates = [];
+  poolMatches.forEach((p) => {
+    const mk = p.markets;
+    const hc = mk.handicap || {};
+    const mo = p.market_odds || {};
+    const tier = fixtureDayTier(p, today, tomorrow);
+    let opts = [];
+    if (risk === "safe") {
+      opts = [
+        ["Double Chance", "1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null],
+        ["Double Chance", "X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null],
+        ["Over/Under", "O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null],
+        ["Over/Under", "U3.5", "Under 3.5 Goals", mk.over_under["3.5"].under.prob, null],
+        ["Handicap", "H+1.5", `${p.home} +1.5 Handicap`, (hc["H+1.5"] || {}).prob || 0, null],
+        ["Handicap", "A+1.5", `${p.away} +1.5 Handicap`, (hc["A+1.5"] || {}).prob || 0, null],
+      ].filter((o) => o[3] >= 0.72);
+    } else if (risk === "upside") {
+      opts = [
+        ["1X2", "H", `${p.home} Win (1)`, mk["1x2"].H.prob, mo.H || null],
+        ["1X2", "A", `${p.away} Win (2)`, mk["1x2"].A.prob, mo.A || null],
+        ["Over/Under", "O2.5", "Over 2.5 Goals", mk.over_under["2.5"].over.prob, mo.O25 || null],
+        ["GG / NG", "GG", "GG (Both Teams Score)", mk.btts.yes.prob, null],
+        ["Handicap", "H-1.5", `${p.home} -1.5 Handicap`, (hc["H-1.5"] || {}).prob || 0, null],
+        ["Handicap", "A-1.5", `${p.away} -1.5 Handicap`, (hc["A-1.5"] || {}).prob || 0, null],
+      ].filter((o) => o[3] >= 0.44);
+    } else {
+      opts = [
+        ["1X2", "H", `${p.home} Win (1)`, mk["1x2"].H.prob, mo.H || null],
+        ["1X2", "A", `${p.away} Win (2)`, mk["1x2"].A.prob, mo.A || null],
+        ["Double Chance", "1X", `${p.home} or Draw (1X)`, mk.double_chance["1X"].prob, null],
+        ["Double Chance", "X2", `Draw or ${p.away} (X2)`, mk.double_chance.X2.prob, null],
+        ["Over/Under", "O1.5", "Over 1.5 Goals", mk.over_under["1.5"].over.prob, null],
+        ["Over/Under", "O2.5", "Over 2.5 Goals", mk.over_under["2.5"].over.prob, mo.O25 || null],
+        ["GG / NG", "GG", "GG (Both Teams Score)", mk.btts.yes.prob, null],
+        ["Handicap", "H0", `${p.home} (0 Handicap / DNB)`, mk.dnb.H.prob, null],
+        ["Handicap", "A0", `${p.away} (0 Handicap / DNB)`, mk.dnb.A.prob, null],
+      ].filter((o) => o[3] >= 0.56);
+    }
+
+    if (!opts.length) return;
+    opts.sort((a, b) => (risk === "upside" ? Math.abs(b[3] - 0.55) - Math.abs(a[3] - 0.55) : b[3] - a[3]));
+    const best = risk === "upside"
+      ? opts.reduce((top, cur) => (cur[3] >= 0.45 && cur[3] <= 0.68 && (!top || cur[3] > top[3]) ? cur : top), opts[0])
+      : opts[0];
+    const prob = best[3];
+    const fair = Number((1 / Math.max(0.01, prob)).toFixed(2));
+    candidates.push({
+      fixture_id: p.id,
+      code: best[1],
+      date: p.date,
+      time: p.time,
+      status: p.status || "pre",
+      day_tier: tier,
+      league_code: p.league,
+      home: p.home,
+      away: p.away,
+      home_logo: p.home_logo || "",
+      away_logo: p.away_logo || "",
+      match: `${p.home} vs ${p.away}`,
+      league: p.league_name,
+      market: best[0],
+      selection: best[2],
+      prob_pct: Number((prob * 100).toFixed(1)),
+      fair_odds: fair,
+      odds: best[4] || fair,
+    });
+  });
+
+  candidates.sort((a, b) => (b.day_tier - a.day_tier) || (risk === "upside" ? b.odds - a.odds : b.prob_pct - a.prob_pct));
+  const picked = [];
+  const used = new Set();
+  for (const c of candidates) {
+    if (used.has(c.fixture_id)) continue;
+    used.add(c.fixture_id);
+    picked.push(c);
+    if (picked.length >= count) break;
+  }
+
+  if (!picked.length) {
+    toast("No qualifying picks matched your custom rules");
+    return;
+  }
+  state.slip = picked;
+  saveSlipLocal();
+  renderSlip();
+  $("#slip-drawer").hidden = false;
+  toast(`Built ${picked.length}-game ${risk} slip`);
+}
+
 async function syncLiveWithESPN(silent = false) {
   if (syncLiveWithESPN._busy) return;
   syncLiveWithESPN._busy = true;
@@ -1823,6 +2094,9 @@ async function syncLiveWithESPN(silent = false) {
       state.recentResults = mergeStoredResults(live.recent_results || []);
       state.picks = live.picks || state.picks;
       state.sportybet = live.sportybet || state.sportybet;
+      if (live.rolling_accuracy) {
+        state.rollingAccuracy = live.rolling_accuracy;
+      }
       renderAll();
       if (!silent) {
         toast(live.new_results_ingested > 0
@@ -2106,6 +2380,66 @@ function addToSlip(item) {
   toast(`Added "${item.selection}" to your slip`);
 }
 
+function inferPickCode(it) {
+  if (it.code) return it.code;
+  const sel = String(it.selection || "");
+  if (sel.includes("(1X)")) return "1X";
+  if (sel.includes("(X2)")) return "X2";
+  if (sel.includes("(12)")) return "12";
+  if (sel.includes("Over 1.5")) return "O1.5";
+  if (sel.includes("Over 2.5")) return "O2.5";
+  if (sel.includes("Under 2.5")) return "U2.5";
+  if (sel.includes("Under 3.5")) return "U3.5";
+  if (sel.startsWith("GG")) return "GG";
+  if (sel.startsWith("NG")) return "NG";
+  if (sel.includes("Draw (X)")) return "D";
+  const meta = resolveItemTeams(it);
+  if (sel.includes("-1.5")) return meta.away && sel.includes(meta.away) ? "A-1.5" : "H-1.5";
+  if (sel.includes("+1.5")) return meta.away && sel.includes(meta.away) ? "A+1.5" : "H+1.5";
+  if (sel.includes("DNB")) return meta.away && sel.includes(meta.away) ? "A0" : "H0";
+  if (sel.includes("(1)")) return "H";
+  if (sel.includes("(2)")) return "A";
+  return null;
+}
+
+function evaluateSlipLeg(it) {
+  const code = inferPickCode(it);
+  const meta = resolveItemTeams(it);
+  const matchKey = `${meta.home}|${meta.away}`.toLowerCase();
+
+  const liveMatch = (state.upcoming || []).find((m) =>
+    (it.fixture_id && m.id === it.fixture_id) ||
+    (`${m.home}|${m.away}`.toLowerCase() === matchKey && (!it.date || m.date === it.date))
+  );
+  if (liveMatch && liveMatch.status === "in" && liveMatch.home_score !== null && liveMatch.away_score !== null) {
+    const wonNow = code ? gradePick(code, liveMatch.home_score, liveMatch.away_score) : null;
+    const scoreStr = `${liveMatch.home_score}-${liveMatch.away_score} ${liveMatch.clock || "LIVE"}`;
+    if (wonNow === true) return { state: "won", isFinal: false, text: `LIVE ${scoreStr} · Winning` };
+    if (wonNow === false) return { state: "lost", isFinal: false, text: `LIVE ${scoreStr} · Needs goal` };
+    return { state: "draw", isFinal: false, text: `LIVE ${scoreStr} · Tied` };
+  }
+
+  const finishedMatch = (state.recentResults || []).find((r) =>
+    `${r.home}|${r.away}`.toLowerCase() === matchKey && (!it.date || r.date === it.date)
+  );
+  if (finishedMatch && finishedMatch.home_score !== null && finishedMatch.away_score !== null) {
+    const wonFinal = code ? gradePick(code, finishedMatch.home_score, finishedMatch.away_score) : null;
+    const scoreStr = `${finishedMatch.home_score}-${finishedMatch.away_score} FT`;
+    if (wonFinal === true) return { state: "won", isFinal: true, text: `WON (${scoreStr})` };
+    if (wonFinal === false) return { state: "lost", isFinal: true, text: `LOST (${scoreStr})` };
+    return { state: "void", isFinal: true, text: `VOID (${scoreStr})` };
+  }
+
+  return { state: "pending", isFinal: false, text: formatKickoffLabel(it) || "Scheduled" };
+}
+
+function legStatusBadgeHTML(legEval) {
+  if (legEval.state === "won") return `<span class="ev-badge ev-pos">${esc(legEval.text)}</span>`;
+  if (legEval.state === "lost") return `<span class="ev-badge ev-neg">${esc(legEval.text)}</span>`;
+  if (legEval.state === "void" || legEval.state === "draw") return `<span class="ev-badge ev-mid">${esc(legEval.text)}</span>`;
+  return `<span class="muted small">${esc(legEval.text)}</span>`;
+}
+
 function renderSlip() {
   $("#slip-count").textContent = state.slip.length;
   if ($("#mobile-slip-count")) $("#mobile-slip-count").textContent = state.slip.length;
@@ -2117,6 +2451,7 @@ function renderSlip() {
   }
   wrap.innerHTML = state.slip.map((it, i) => {
     const meta = resolveItemTeams(it);
+    const legEval = evaluateSlipLeg(it);
     const teamsBlock = meta.home && meta.away
       ? `
         <div class="slip-item-teams">
@@ -2141,8 +2476,10 @@ function renderSlip() {
         </div>
         ${teamsBlock}
         <div class="slip-item-pick">
-          ${it.market ? `<span class="muted small">${esc(it.market)}</span>` : ""}
-          <strong>${esc(it.selection)}</strong>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span>${it.market ? `<span class="muted small">${esc(it.market)} · </span>` : ""}<strong>${esc(it.selection)}</strong></span>
+            ${legEval.state !== "pending" ? legStatusBadgeHTML(legEval) : ""}
+          </div>
         </div>
         <div class="slip-item-controls">
           <span class="tabular muted">${it.prob_pct}% chance · Fair ${it.fair_odds}</span>
@@ -2177,6 +2514,7 @@ function renderSlip() {
 
 function updateSlipTotals() {
   const stake = parseFloat($("#slip-stake").value) || 0;
+  const budget = parseFloat(state.budget) || 0;
   const cur = $("#slip-currency").value || "₦";
   let combOdds = 1.0;
   let combProb = state.slip.length ? 1.0 : 0.0;
@@ -2192,6 +2530,161 @@ function updateSlipTotals() {
   const evEl = $("#slip-ev");
   evEl.textContent = !state.slip.length ? "—" : (ev >= 3 ? `Good (+${ev.toFixed(0)}%)` : (ev >= 0 ? "Fair" : `Low (${ev.toFixed(0)}%)`));
   evEl.className = `tabular ${ev >= 0 ? "text-emerald" : "text-red"}`;
+
+  const hintEl = $("#slip-stake-hint");
+  if (hintEl) {
+    if (budget > 0 && state.slip.length) {
+      const pct = combProb >= 0.45 ? 0.05 : (combProb >= 0.20 ? 0.03 : 0.015);
+      const rec = Math.max(1, Math.round(budget * pct));
+      hintEl.textContent = `(Try ${cur}${rec.toLocaleString()})`;
+    } else {
+      hintEl.textContent = "";
+    }
+  }
+
+  const riskEl = $("#slip-risk-banner");
+  if (riskEl) {
+    if (!state.slip.length) {
+      riskEl.hidden = true;
+    } else {
+      const pctStr = (combProb * 100).toFixed(1);
+      riskEl.hidden = false;
+      if (budget > 0 && stake > budget * 0.25) {
+        riskEl.className = "slip-risk-banner slip-risk-high";
+        riskEl.textContent = `Stake Alert: ${cur}${stake.toLocaleString()} is over 25% of your weekly budget (${cur}${budget.toLocaleString()}).`;
+      } else if (combProb >= 0.45) {
+        riskEl.className = "slip-risk-banner slip-risk-safe";
+        riskEl.textContent = `Lower Risk (${pctStr}% chance) — still never guaranteed.`;
+      } else if (combProb >= 0.20) {
+        riskEl.className = "slip-risk-banner slip-risk-mid";
+        riskEl.textContent = `Moderate Risk (${pctStr}% chance) — pick games selectively.`;
+      } else {
+        riskEl.className = "slip-risk-banner slip-risk-high";
+        riskEl.textContent = `High-Risk Long Shot (${pctStr}% chance) — stake only spare money.`;
+      }
+    }
+  }
+}
+
+async function copySlipText() {
+  if (!state.slip.length) {
+    toast("Add games to your slip first");
+    return;
+  }
+  const stake = parseFloat($("#slip-stake").value) || 0;
+  const cur = $("#slip-currency").value || "₦";
+  const combOdds = $("#slip-comb-odds").textContent;
+  const ret = $("#slip-return").textContent;
+  const lines = [
+    `PitchIQ Daily Slip (${localIsoDate(0)})`,
+    "--------------------------------",
+    ...state.slip.map((it, i) => `${i + 1}. ${it.match} — ${it.selection} @ ${Number(it.odds).toFixed(2)} (${formatKickoffLabel(it)})`),
+    "--------------------------------",
+    `Total Odds: ${combOdds} | Stake: ${cur}${stake} | Est. Payout: ${ret}`,
+    "18+ Only · AI Beta — bet only what you can afford to lose.",
+  ];
+  const txt = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast("Copied slip to clipboard");
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    toast("Copied slip text");
+  }
+}
+
+function shareSlipImage() {
+  if (!state.slip.length) {
+    toast("Add games to your slip first");
+    return;
+  }
+  const cur = $("#slip-currency").value || "₦";
+  const stake = parseFloat($("#slip-stake").value) || 0;
+  const combOdds = $("#slip-comb-odds").textContent;
+  const combProb = $("#slip-comb-prob").textContent;
+  const ret = $("#slip-return").textContent;
+
+  const w = 800;
+  const rowH = 92;
+  const h = 230 + state.slip.length * rowH;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, "#0b120c");
+  grad.addColorStop(1, "#142116");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = "rgba(181, 246, 3, 0.4)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+
+  ctx.fillStyle = "#b5f603";
+  ctx.font = "bold 30px sans-serif";
+  ctx.fillText("PitchIQ Bet Slip", 46, 70);
+  ctx.fillStyle = "#b4c6b4";
+  ctx.font = "18px sans-serif";
+  ctx.fillText(`${localIsoDate(0)} · ${state.slip.length} Selection(s) · 18+ Responsible Play`, 46, 100);
+
+  let y = 135;
+  state.slip.forEach((it, idx) => {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+    ctx.fillRect(42, y, w - 84, 76);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(42, y, w - 84, 76);
+
+    ctx.fillStyle = "#f4f7f3";
+    ctx.font = "bold 20px sans-serif";
+    ctx.fillText(`${idx + 1}. ${it.selection}`, 58, y + 32);
+
+    ctx.fillStyle = "#b4c6b4";
+    ctx.font = "16px sans-serif";
+    ctx.fillText(`${it.match} · ${formatKickoffLabel(it)}`, 58, y + 58);
+
+    ctx.fillStyle = "#b5f603";
+    ctx.font = "bold 22px sans-serif";
+    ctx.fillText(`@ ${Number(it.odds).toFixed(2)}`, w - 135, y + 46);
+    y += rowH;
+  });
+
+  ctx.fillStyle = "#f4f7f3";
+  ctx.font = "bold 22px sans-serif";
+  ctx.fillText(`Odds: ${combOdds}   |   Chance: ${combProb}   |   Stake: ${cur}${stake}   |   Payout: ${ret}`, 46, y + 38);
+  ctx.fillStyle = "#8ca08d";
+  ctx.font = "15px sans-serif";
+  ctx.fillText("AI Beta predictions are never guaranteed. Only bet spare money you can afford to lose.", 46, y + 68);
+
+  canvas.toBlob(async (blob) => {
+    if (!blob) return;
+    const filename = `pitchiq-slip-${localIsoDate(0)}.png`;
+    if (navigator.canShare && typeof File !== "undefined") {
+      try {
+        const file = new File([blob], filename, { type: "image/png" });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: "PitchIQ Bet Slip" });
+          return;
+        }
+      } catch (_) {}
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Saved ${filename}`);
+  }, "image/png");
 }
 
 function readStaticSlips() {
@@ -2253,6 +2746,32 @@ async function saveSlipToServer() {
 async function loadSavedSlips() {
   try {
     const slips = state.staticMode ? readStaticSlips() : ((await apiGet("api/slips")).slips || []);
+
+    // Auto-settle any pending slips using live/finished ESPN scores
+    let changedStatic = false;
+    for (const s of slips) {
+      if (s.status !== "pending" || !s.items || !s.items.length) continue;
+      const evals = s.items.map(evaluateSlipLeg);
+      let newStatus = null;
+      if (evals.some((ev) => ev.state === "lost" && ev.isFinal)) {
+        newStatus = "lost";
+      } else if (evals.every((ev) => ev.isFinal)) {
+        newStatus = evals.some((ev) => ev.state === "won") ? "won" : "void";
+      }
+      if (newStatus) {
+        s.status = newStatus;
+        s.auto_settled = true;
+        if (state.staticMode) {
+          changedStatic = true;
+        } else {
+          await apiSend(`api/slips/${s.id}`, "PATCH", { status: newStatus }).catch(() => {});
+        }
+      }
+    }
+    if (state.staticMode && changedStatic) {
+      writeStaticSlips(slips);
+    }
+
     const settled = slips.filter((s) => s.status === "won" || s.status === "lost");
     const won = slips.filter((s) => s.status === "won");
     const staked = settled.reduce((a, s) => a + s.stake, 0);
@@ -2275,11 +2794,14 @@ async function loadSavedSlips() {
     listEl.innerHTML = slips.map((s) => `
       <div class="saved-slip-card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="small muted tabular">#${s.id} · ${s.created_at}</span>
+          <span class="small muted tabular">#${s.id} · ${s.created_at}${s.auto_settled ? " · Auto-settled" : ""}</span>
           <span class="conf-badge ${s.status === "won" ? "conf-high" : s.status === "lost" ? "" : "conf-medium"}" style="${s.status === "lost" ? "background:var(--red-dim);color:#fca5a5;" : ""}">${s.status.toUpperCase()}</span>
         </div>
-        <div style="display:flex; flex-direction:column; gap:5px;">
-          ${s.items.map((it) => `<div style="font-size:13px; display:flex; justify-content:space-between; gap:8px;"><span><strong>${esc(it.selection)}</strong> <span class="muted small">(${esc(it.match)})</span></span><span class="tabular">${Number(it.odds).toFixed(2)}</span></div>`).join("")}
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${s.items.map((it) => {
+            const ev = evaluateSlipLeg(it);
+            return `<div style="font-size:13px; display:flex; justify-content:space-between; align-items:center; gap:8px;"><span><strong>${esc(it.selection)}</strong> <span class="muted small">(${esc(it.match)})</span></span><span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${legStatusBadgeHTML(ev)}<span class="tabular">${Number(it.odds).toFixed(2)}</span></span></div>`;
+          }).join("")}
         </div>
         <div style="display:flex; justify-content:space-between; font-size:13px; padding-top:8px; border-top:1px solid var(--border);">
           <span class="tabular">Stake: ${esc(s.currency)}${s.stake}</span>

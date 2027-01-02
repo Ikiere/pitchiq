@@ -460,9 +460,79 @@ def ingest_finished_matches(finished: List[Dict[str, Any]]) -> int:
             "odds_a": item.get("odds_a"),
         }
 
-    if added > 0 or not os.path.exists(LIVE_RESULTS_PATH):
-        os.makedirs(DATA_DIR, exist_ok=True)
-        merged = sorted(by_key.values(), key=lambda r: (r["date"], r["time"], r["league"]))
-        with open(LIVE_RESULTS_PATH, "w", encoding="utf-8") as f:
-            json.dump(merged, f, indent=2)
+        if added > 0 or not os.path.exists(LIVE_RESULTS_PATH):
+            os.makedirs(DATA_DIR, exist_ok=True)
+            merged = sorted(by_key.values(), key=lambda r: (r["date"], r["time"], r["league"]))
+            with open(LIVE_RESULTS_PATH, "w", encoding="utf-8") as f:
+                json.dump(merged, f, indent=2)
     return added
+
+
+def parse_espn_summary(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract confirmed starting lineups, formations, and injury notes from ESPN summary JSON."""
+    rosters_out: Dict[str, Any] = {"home": None, "away": None}
+    for team_roster in data.get("rosters") or []:
+        side = (team_roster.get("homeAway") or "").lower()
+        if side not in ("home", "away"):
+            continue
+        starters = []
+        subs = []
+        for entry in team_roster.get("roster") or []:
+            athlete = entry.get("athlete") or {}
+            name = (athlete.get("shortName") or athlete.get("displayName") or "").strip()
+            if not name:
+                continue
+            pos = ((entry.get("position") or {}).get("abbreviation") or "").strip()
+            player_info = {
+                "name": name,
+                "jersey": str(entry.get("jersey") or ""),
+                "pos": pos,
+            }
+            if entry.get("starter"):
+                starters.append(player_info)
+            else:
+                subs.append(player_info)
+        rosters_out[side] = {
+            "formation": (team_roster.get("formation") or "").strip(),
+            "starters": starters[:11],
+            "subs_count": len(subs),
+        }
+
+    injuries_out: List[Dict[str, str]] = []
+    for grp in data.get("injuries") or []:
+        team_name = ((grp.get("team") or {}).get("displayName") or "").strip()
+        for inj in grp.get("injuries") or []:
+            athlete = inj.get("athlete") or {}
+            pname = (athlete.get("shortName") or athlete.get("displayName") or "").strip()
+            status = (inj.get("status") or "").strip()
+            desc = (inj.get("shortComment") or inj.get("longComment") or "").strip()
+            if pname:
+                injuries_out.append({
+                    "team": team_name,
+                    "player": pname,
+                    "status": status or "Out / Doubtful",
+                    "detail": desc,
+                })
+
+    home_ok = bool(rosters_out["home"] and len(rosters_out["home"]["starters"]) >= 7)
+    away_ok = bool(rosters_out["away"] and len(rosters_out["away"]["starters"]) >= 7)
+    return {
+        "lineups_confirmed": home_ok and away_ok,
+        "rosters": rosters_out,
+        "injuries": injuries_out[:12],
+    }
+
+
+def fetch_event_summary(league_code: str, espn_id: str) -> Dict[str, Any]:
+    """Fetch lineups and injury report for a single ESPN fixture ID."""
+    slug = ESPN_LEAGUE_SLUGS.get(league_code)
+    if not slug or not espn_id:
+        return {"lineups_confirmed": False, "rosters": {"home": None, "away": None}, "injuries": []}
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={espn_id}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return parse_espn_summary(raw)
+    except Exception:
+        return {"lineups_confirmed": False, "rosters": {"home": None, "away": None}, "injuries": []}
