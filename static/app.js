@@ -25,6 +25,12 @@ const state = {
   matchesPage: 1,
   picksPage: 1,
   resultsPage: 1,
+  filterLeague: "ALL",
+  picksLeague: "ALL",
+  tableLeague: "E0",
+  predLeague: "E0",
+  slipOpen: false,
+  savedScrollY: 0,
   lastRenderedDay: "",
   budget: localStorage.getItem("pitchiq_budget") || "",
   slip: JSON.parse(localStorage.getItem("pitchiq_slip") || "[]"),
@@ -238,19 +244,50 @@ async function loadBootstrapPayload(cacheBust = false) {
 
 const UI_STATE_KEY = "pitchiq_ui_state";
 
+function applyHashToState() {
+  const rawHash = (window.location.hash || "").replace(/^#/, "");
+  if (!rawHash) return;
+  const [tab, sub] = rawHash.split("/");
+  if (["upcoming", "picks", "predictor", "stats"].includes(tab)) {
+    state.currentTab = tab;
+    if (tab === "stats" && ["results", "slips", "tables", "accuracy"].includes(sub)) {
+      state.statsSubtab = sub;
+    }
+  }
+}
+
+function updateUrlHash() {
+  try {
+    const targetHash = state.currentTab === "stats"
+      ? `#stats/${state.statsSubtab}`
+      : `#${state.currentTab}`;
+    if (window.location.hash !== targetHash) {
+      history.replaceState(null, "", targetHash);
+    }
+  } catch (_) {}
+}
+
 function loadUiState() {
   try {
     const raw = JSON.parse(localStorage.getItem(UI_STATE_KEY) || "{}");
-    if (!raw || typeof raw !== "object") return;
-    if (["upcoming", "picks", "predictor", "stats"].includes(raw.currentTab)) state.currentTab = raw.currentTab;
-    if (["results", "slips", "tables", "accuracy"].includes(raw.statsSubtab)) state.statsSubtab = raw.statsSubtab;
-    if (["all", "live", "today", "tomorrow", "future"].includes(raw.timeFilter)) state.timeFilter = raw.timeFilter;
-    if (raw.picksMode) state.picksMode = raw.picksMode;
-    if (["all", "today", "tomorrow", "future"].includes(raw.picksTimeFilter)) state.picksTimeFilter = raw.picksTimeFilter;
-    if (Number.isInteger(raw.matchesPage) && raw.matchesPage >= 1) state.matchesPage = raw.matchesPage;
-    if (Number.isInteger(raw.picksPage) && raw.picksPage >= 1) state.picksPage = raw.picksPage;
-    if (Number.isInteger(raw.resultsPage) && raw.resultsPage >= 1) state.resultsPage = raw.resultsPage;
+    if (raw && typeof raw === "object") {
+      if (["upcoming", "picks", "predictor", "stats"].includes(raw.currentTab)) state.currentTab = raw.currentTab;
+      if (["results", "slips", "tables", "accuracy"].includes(raw.statsSubtab)) state.statsSubtab = raw.statsSubtab;
+      if (["all", "live", "today", "tomorrow", "future"].includes(raw.timeFilter)) state.timeFilter = raw.timeFilter;
+      if (raw.picksMode) state.picksMode = raw.picksMode;
+      if (["all", "today", "tomorrow", "future"].includes(raw.picksTimeFilter)) state.picksTimeFilter = raw.picksTimeFilter;
+      if (Number.isInteger(raw.matchesPage) && raw.matchesPage >= 1) state.matchesPage = raw.matchesPage;
+      if (Number.isInteger(raw.picksPage) && raw.picksPage >= 1) state.picksPage = raw.picksPage;
+      if (Number.isInteger(raw.resultsPage) && raw.resultsPage >= 1) state.resultsPage = raw.resultsPage;
+      if (typeof raw.filterLeague === "string" && raw.filterLeague) state.filterLeague = raw.filterLeague;
+      if (typeof raw.picksLeague === "string" && raw.picksLeague) state.picksLeague = raw.picksLeague;
+      if (typeof raw.tableLeague === "string" && raw.tableLeague) state.tableLeague = raw.tableLeague;
+      if (typeof raw.predLeague === "string" && raw.predLeague) state.predLeague = raw.predLeague;
+      if (typeof raw.slipOpen === "boolean") state.slipOpen = raw.slipOpen;
+      if (typeof raw.scrollY === "number" && raw.scrollY >= 0) state.savedScrollY = raw.scrollY;
+    }
   } catch (_) {}
+  applyHashToState();
 }
 
 function saveUiState() {
@@ -264,8 +301,31 @@ function saveUiState() {
       matchesPage: state.matchesPage,
       picksPage: state.picksPage,
       resultsPage: state.resultsPage,
+      filterLeague: state.filterLeague,
+      picksLeague: state.picksLeague,
+      tableLeague: state.tableLeague,
+      predLeague: state.predLeague,
+      slipOpen: state.slipOpen,
+      scrollY: Math.round(window.scrollY || 0),
     }));
   } catch (_) {}
+}
+
+function openSlipDrawer() {
+  const drawer = $("#slip-drawer");
+  if (!drawer) return;
+  drawer.hidden = false;
+  drawer.scrollTop = 0;
+  state.slipOpen = true;
+  saveUiState();
+}
+
+function closeSlipDrawer() {
+  const drawer = $("#slip-drawer");
+  if (!drawer) return;
+  drawer.hidden = true;
+  state.slipOpen = false;
+  saveUiState();
 }
 
 function syncUiControlsFromState() {
@@ -279,6 +339,7 @@ function syncUiControlsFromState() {
   $$("#time-filter .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.time === state.timeFilter));
   $$("#picks-mode .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.picksMode));
   $$("#picks-time-filter .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.ptime === state.picksTimeFilter));
+  updateUrlHash();
 }
 
 async function init(cacheBust = false) {
@@ -287,6 +348,9 @@ async function init(cacheBust = false) {
     syncUiControlsFromState();
     initAgeGate();
     bindEvents();
+    if (state.slipOpen && state.slip.length) {
+      openSlipDrawer();
+    }
     init._bound = true;
   }
   renderSlip();
@@ -311,10 +375,14 @@ async function init(cacheBust = false) {
 
     renderAll();
     if (state.currentTab === "predictor" && !$("#pred-home").options.length) {
-      loadPredictorTeams($("#pred-league").value || "E0");
+      await loadPredictorTeams($("#pred-league").value || state.predLeague || "E0");
     }
     if (state.currentTab === "stats") {
-      loadStatsSubtabContent(state.statsSubtab);
+      await loadStatsSubtabContent(state.statsSubtab);
+    }
+    if (state.savedScrollY > 0) {
+      requestAnimationFrame(() => window.scrollTo(0, state.savedScrollY));
+      state.savedScrollY = 0;
     }
 
     // Immediately sync live games & new fixtures from ESPN, then auto-poll every 60s
@@ -428,7 +496,7 @@ function bindEvents() {
   });
 
   if ($("#mobile-open-slip")) {
-    $("#mobile-open-slip").addEventListener("click", () => { $("#slip-drawer").hidden = false; });
+    $("#mobile-open-slip").addEventListener("click", openSlipDrawer);
   }
 
   $$("#stats-subtabs .seg-btn").forEach((btn) => {
@@ -461,6 +529,7 @@ function bindEvents() {
 
   if ($("#picks-league")) {
     $("#picks-league").addEventListener("change", () => {
+      state.picksLeague = $("#picks-league").value || "ALL";
       state.picksPage = 1;
       saveUiState();
       if (state.upcoming.length) rebuildDerivedPicks();
@@ -491,6 +560,7 @@ function bindEvents() {
   });
 
   $("#filter-league").addEventListener("change", () => {
+    state.filterLeague = $("#filter-league").value || "ALL";
     state.matchesPage = 1;
     saveUiState();
     renderMatches();
@@ -501,9 +571,28 @@ function bindEvents() {
     renderMatches();
   });
 
-  $("#pred-league").addEventListener("change", () => loadPredictorTeams($("#pred-league").value));
+  $("#pred-league").addEventListener("change", () => {
+    state.predLeague = $("#pred-league").value || "E0";
+    saveUiState();
+    loadPredictorTeams(state.predLeague);
+  });
   $("#btn-run-predict").addEventListener("click", runCustomPrediction);
-  $("#table-league").addEventListener("change", () => loadStandings($("#table-league").value));
+  $("#table-league").addEventListener("change", () => {
+    state.tableLeague = $("#table-league").value || "E0";
+    saveUiState();
+    loadStandings(state.tableLeague);
+  });
+
+  window.addEventListener("hashchange", () => {
+    applyHashToState();
+    syncUiControlsFromState();
+  });
+  let scrollTimer = null;
+  window.addEventListener("scroll", () => {
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(saveUiState, 160);
+  }, { passive: true });
+  window.addEventListener("pagehide", saveUiState);
 
   $("#btn-close-modal").addEventListener("click", closeModal);
   $("#match-modal").addEventListener("click", (e) => {
@@ -528,8 +617,8 @@ function bindEvents() {
     $("#btn-share-slip-png").addEventListener("click", shareSlipImage);
   }
 
-  $("#btn-open-slip").addEventListener("click", () => { $("#slip-drawer").hidden = false; });
-  $("#btn-close-slip").addEventListener("click", () => { $("#slip-drawer").hidden = true; });
+  $("#btn-open-slip").addEventListener("click", openSlipDrawer);
+  $("#btn-close-slip").addEventListener("click", closeSlipDrawer);
   $("#slip-stake").addEventListener("input", updateSlipTotals);
   $("#slip-currency").addEventListener("change", updateSlipTotals);
   $("#btn-clear-slip").addEventListener("click", () => {
@@ -543,13 +632,14 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeModal();
-      $("#slip-drawer").hidden = true;
+      closeSlipDrawer();
     }
   });
 }
 
 async function switchTab(tab) {
   state.currentTab = tab;
+  updateUrlHash();
   saveUiState();
   $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".m-nav-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
@@ -557,7 +647,7 @@ async function switchTab(tab) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 
   if (tab === "predictor" && !$("#pred-home").options.length) {
-    await loadPredictorTeams($("#pred-league").value || "E0");
+    await loadPredictorTeams($("#pred-league").value || state.predLeague || "E0");
   }
   if (tab === "stats") {
     await loadStatsSubtabContent(state.statsSubtab);
@@ -566,6 +656,7 @@ async function switchTab(tab) {
 
 async function switchStatsSubtab(subtab) {
   state.statsSubtab = subtab;
+  updateUrlHash();
   saveUiState();
   $$("#stats-subtabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.subtab === subtab));
   $$(".subview").forEach((v) => v.classList.toggle("active", v.id === `subview-${subtab}`));
@@ -606,9 +697,8 @@ function populateLeagueSelectors() {
   const counts = {};
   state.upcoming.forEach((m) => { counts[m.league] = (counts[m.league] || 0) + 1; });
 
-  const fillLeagueFilter = (el) => {
+  const fillLeagueFilter = (el, desired) => {
     if (!el) return;
-    const prev = el.value || "ALL";
     el.innerHTML = `<option value="ALL">All Leagues (${state.upcoming.length})</option>`;
     state.leagues.forEach((l) => {
       const cnt = counts[l.code] || 0;
@@ -616,11 +706,11 @@ function populateLeagueSelectors() {
         el.innerHTML += `<option value="${l.code}">${esc(l.name)} (${cnt})</option>`;
       }
     });
-    el.value = Array.from(el.options).some((o) => o.value === prev) ? prev : "ALL";
+    el.value = Array.from(el.options).some((o) => o.value === desired) ? desired : "ALL";
   };
 
-  fillLeagueFilter($("#filter-league"));
-  fillLeagueFilter($("#picks-league"));
+  fillLeagueFilter($("#filter-league"), state.filterLeague);
+  fillLeagueFilter($("#picks-league"), state.picksLeague);
 
   const predEl = $("#pred-league");
   const tblEl = $("#table-league");
@@ -628,8 +718,8 @@ function populateLeagueSelectors() {
     const opts = state.leagues.map((l) => `<option value="${l.code}">${esc(l.name)}</option>`).join("");
     predEl.innerHTML = opts;
     tblEl.innerHTML = opts;
-    predEl.value = "E0";
-    tblEl.value = "E0";
+    predEl.value = Array.from(predEl.options).some((o) => o.value === state.predLeague) ? state.predLeague : "E0";
+    tblEl.value = Array.from(tblEl.options).some((o) => o.value === state.tableLeague) ? state.tableLeague : "E0";
   }
 }
 
@@ -1120,7 +1210,7 @@ function renderSportyBetTickets() {
       state.slip = t.items.map((it) => ({ ...it }));
       saveSlipLocal();
       renderSlip();
-      $("#slip-drawer").hidden = false;
+      openSlipDrawer();
       toast(`Added ${t.title} to your slip`);
     });
   });
@@ -2142,7 +2232,7 @@ function buildCustomSlip() {
   state.slip = picked;
   saveSlipLocal();
   renderSlip();
-  $("#slip-drawer").hidden = false;
+  openSlipDrawer();
   toast(`Built ${picked.length}-game ${risk} slip`);
 }
 
@@ -2798,7 +2888,7 @@ async function saveSlipToServer() {
     state.slip = [];
     saveSlipLocal();
     renderSlip();
-    $("#slip-drawer").hidden = true;
+    closeSlipDrawer();
     toast("Slip saved! Track it under Results & Stats.");
     if (state.currentTab === "stats" && state.statsSubtab === "slips") loadSavedSlips();
   } catch (e) {
