@@ -1,0 +1,28 @@
+{
+  "name": "pitchiq-presence",
+  "main": "src/index.js",
+  "compatibility_date": "2027-01-02",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "ALLOWED_ORIGINS": "https://ikiere.github.io,http://127.0.0.1,http://localhost"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PRESENCE_ROOM",
+        "class_name": "PresenceRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PresenceRoom"]
+    }
+  ]
+}

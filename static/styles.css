@@ -311,6 +311,31 @@ html, body {
   display: inline-block;
 }
 
+.dot-online {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.dot-online.is-live {
+  background: var(--emerald);
+  box-shadow: 0 0 0 0 rgba(181, 246, 3, 0.55);
+  animation: onlinePulse 2s infinite;
+}
+
+@keyframes onlinePulse {
+  0% { box-shadow: 0 0 0 0 rgba(181, 246, 3, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(181, 246, 3, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(181, 246, 3, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-online.is-live { animation: none; }
+}
+
 /* Views & Headings */
 .view, .subview { display: none; }
 .view.active, .subview.active { display: block; animation: fadeIn 0.16s ease; }

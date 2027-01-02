@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -25,6 +26,16 @@ SLIPS_PATH = os.path.join(DATA_DIR, "slips.json")
 app = FastAPI(title="PitchIQ Football Analytics", version="1.0.0")
 engine = PitchIQEngine()
 engine_lock = threading.Lock()
+presence_lock = threading.Lock()
+PRESENCE_SESSIONS: Dict[str, Dict[str, Any]] = {}
+PRESENCE_TTL_SECONDS = 75.0
+CLIENT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+
+
+def _prune_presence_locked(now: float) -> None:
+    expired = [cid for cid, meta in PRESENCE_SESSIONS.items() if now - meta["last_seen"] > PRESENCE_TTL_SECONDS]
+    for cid in expired:
+        PRESENCE_SESSIONS.pop(cid, None)
 
 
 def _load_slips() -> List[Dict[str, Any]]:
@@ -364,6 +375,53 @@ def api_refresh() -> Dict[str, Any]:
             "history_span": engine.history_span,
             "last_updated": engine.last_updated,
         }
+
+
+class PresenceHeartbeatRequest(BaseModel):
+    client_id: str
+    tab: Optional[str] = "upcoming"
+
+
+@app.get("/api/presence")
+def api_get_presence() -> Dict[str, Any]:
+    now = time.time()
+    with presence_lock:
+        _prune_presence_locked(now)
+        return {"online": len(PRESENCE_SESSIONS), "source": "fastapi", "ts": int(now)}
+
+
+@app.post("/api/presence/heartbeat")
+def api_presence_heartbeat(req: PresenceHeartbeatRequest) -> Dict[str, Any]:
+    cid = str(req.client_id or "").strip()
+    if not CLIENT_ID_RE.match(cid):
+        raise HTTPException(status_code=400, detail="Invalid client_id")
+    now = time.time()
+    with presence_lock:
+        _prune_presence_locked(now)
+        PRESENCE_SESSIONS[cid] = {
+            "last_seen": now,
+            "tab": str(req.tab or "upcoming")[:24],
+        }
+        return {"online": len(PRESENCE_SESSIONS), "source": "fastapi", "ts": int(now)}
+
+
+@app.post("/api/presence/leave")
+async def api_presence_leave(request: Request) -> Dict[str, Any]:
+    cid = ""
+    try:
+        raw = await request.body()
+        if raw:
+            payload = json.loads(raw.decode("utf-8"))
+            if isinstance(payload, dict):
+                cid = str(payload.get("client_id") or "").strip()
+    except Exception:
+        cid = ""
+    now = time.time()
+    with presence_lock:
+        _prune_presence_locked(now)
+        if cid:
+            PRESENCE_SESSIONS.pop(cid, None)
+        return {"online": len(PRESENCE_SESSIONS), "source": "fastapi", "ts": int(now)}
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

@@ -257,6 +257,25 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertTrue(body["is_value"])
         self.assertEqual(body["verdict"], "STRONG VALUE")
 
+    def test_presence_heartbeat_and_leave(self):
+        c1 = "test_client_11111111"
+        c2 = "test_client_22222222"
+        r1 = self.client.post("/api/presence/heartbeat", json={"client_id": c1, "tab": "upcoming"})
+        self.assertEqual(r1.status_code, 200)
+        self.assertGreaterEqual(r1.json()["online"], 1)
+
+        r2 = self.client.post("/api/presence/heartbeat", json={"client_id": c2, "tab": "picks"})
+        self.assertEqual(r2.status_code, 200)
+        self.assertGreaterEqual(r2.json()["online"], 2)
+
+        r_bad = self.client.post("/api/presence/heartbeat", json={"client_id": "bad"})
+        self.assertEqual(r_bad.status_code, 400)
+
+        r_leave = self.client.post("/api/presence/leave", json={"client_id": c2})
+        self.assertEqual(r_leave.status_code, 200)
+        self.assertLess(r_leave.json()["online"], r2.json()["online"])
+        self.client.post("/api/presence/leave", json={"client_id": c1})
+
     def test_export_static_bundle(self):
         import json
         import os

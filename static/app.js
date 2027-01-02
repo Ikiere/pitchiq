@@ -1,5 +1,8 @@
 /* PitchIQ Frontend Controller — Simple UI + Live Match Lifecycle */
 
+// Set after deploying presence_worker/ (e.g. "https://pitchiq-presence.<subdomain>.workers.dev")
+const PRESENCE_WORKER_URL = window.PITCHIQ_PRESENCE_URL || "";
+
 const state = {
   staticMode: false,
   ratings: null,
@@ -69,6 +72,188 @@ async function apiSend(url, method, body) {
   });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
+}
+
+/* ---------- Real-Time Online Presence (FastAPI + Cloudflare Durable Object) ---------- */
+const _presence = {
+  started: false,
+  mode: "idle",
+  ws: null,
+  pingTimer: null,
+  hbTimer: null,
+  retryTimer: null,
+  retryDelayMs: 2000,
+};
+
+function getOrCreateClientId() {
+  try {
+    const existing = localStorage.getItem("pitchiq_client_id");
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+    let fresh = "";
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      fresh = crypto.randomUUID();
+    } else if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      fresh = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    } else {
+      fresh = `u_${Date.now().toString(36)}_${performance.now().toString(36).replace(".", "")}`;
+    }
+    localStorage.setItem("pitchiq_client_id", fresh);
+    return fresh;
+  } catch (_) {
+    return `sess_${Date.now().toString(36)}_${Math.floor(performance.now() * 1000).toString(36)}`;
+  }
+}
+
+function setOnlineCountUI(count, mode) {
+  const kpi = $("#kpi-online");
+  const dot = $("#dot-online");
+  const chip = $("#online-chip");
+  if (!kpi || !dot || !chip) return;
+  if (typeof count === "number" && Number.isFinite(count) && count >= 0) {
+    kpi.textContent = String(count);
+    dot.classList.add("is-live");
+    chip.title =
+      mode === "cloudflare"
+        ? `${count} active user(s) analyzing matches right now (real-time edge presence)`
+        : `${count} active user(s) analyzing matches right now`;
+  } else {
+    kpi.textContent = "—";
+    dot.classList.remove("is-live");
+    chip.title =
+      mode === "unconfigured"
+        ? "Deploy presence_worker/ and configure PRESENCE_WORKER_URL for real-time cross-user presence on GitHub Pages"
+        : "Connecting to live presence server...";
+  }
+}
+
+async function sendFastApiHeartbeat() {
+  if (state.staticMode) return;
+  try {
+    const res = await apiSend("api/presence/heartbeat", "POST", {
+      client_id: getOrCreateClientId(),
+      tab: state.currentTab || "upcoming",
+    });
+    if (res && typeof res.online === "number") {
+      setOnlineCountUI(res.online, "fastapi");
+    }
+  } catch (_) {
+    // Keep last known count until next heartbeat.
+  }
+}
+
+function connectCloudflarePresenceWS() {
+  const base = String(PRESENCE_WORKER_URL || "").trim().replace(/\/+$/, "");
+  if (!base) {
+    setOnlineCountUI(null, "unconfigured");
+    return;
+  }
+  const wsBase = base.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
+  const cid = encodeURIComponent(getOrCreateClientId());
+  const tab = encodeURIComponent(state.currentTab || "upcoming");
+  const url = `${wsBase}/ws?client_id=${cid}&tab=${tab}`;
+
+  if (_presence.ws && (_presence.ws.readyState === WebSocket.OPEN || _presence.ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  let ws;
+  try {
+    ws = new WebSocket(url);
+  } catch (_) {
+    return;
+  }
+  _presence.ws = ws;
+
+  ws.addEventListener("open", () => {
+    _presence.retryDelayMs = 2000;
+    clearInterval(_presence.pingTimer);
+    _presence.pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send("ping");
+      }
+    }, 25000);
+  });
+
+  ws.addEventListener("message", (evt) => {
+    if (evt.data === "pong") return;
+    try {
+      const msg = JSON.parse(evt.data);
+      if (msg && msg.type === "presence" && typeof msg.online === "number") {
+        setOnlineCountUI(msg.online, "cloudflare");
+      }
+    } catch (_) {}
+  });
+
+  const scheduleReconnect = () => {
+    clearInterval(_presence.pingTimer);
+    _presence.ws = null;
+    if (_presence.closing) return;
+    clearTimeout(_presence.retryTimer);
+    _presence.retryTimer = setTimeout(connectCloudflarePresenceWS, _presence.retryDelayMs);
+    _presence.retryDelayMs = Math.min(30000, _presence.retryDelayMs * 2);
+  };
+
+  ws.addEventListener("close", scheduleReconnect);
+  ws.addEventListener("error", () => {
+    try { ws.close(); } catch (_) {}
+  });
+}
+
+function notifyPresenceTab(tab) {
+  if (!state.staticMode) {
+    sendFastApiHeartbeat();
+    return;
+  }
+  if (_presence.ws && _presence.ws.readyState === WebSocket.OPEN) {
+    try {
+      _presence.ws.send(JSON.stringify({ type: "tab", tab: String(tab || "upcoming").slice(0, 24) }));
+    } catch (_) {}
+  }
+}
+
+function initPresence() {
+  if (_presence.started) return;
+  _presence.started = true;
+  _presence.closing = false;
+
+  if (!state.staticMode) {
+    _presence.mode = "fastapi";
+    sendFastApiHeartbeat();
+    _presence.hbTimer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        sendFastApiHeartbeat();
+      }
+    }, 25000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        sendFastApiHeartbeat();
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      if (typeof navigator.sendBeacon === "function") {
+        const payload = JSON.stringify({ client_id: getOrCreateClientId() });
+        navigator.sendBeacon("api/presence/leave", new Blob([payload], { type: "application/json" }));
+      }
+    });
+    return;
+  }
+
+  _presence.mode = "cloudflare";
+  if (!PRESENCE_WORKER_URL) {
+    setOnlineCountUI(null, "unconfigured");
+    return;
+  }
+  connectCloudflarePresenceWS();
+  window.addEventListener("pagehide", () => {
+    _presence.closing = true;
+    clearTimeout(_presence.retryTimer);
+    clearInterval(_presence.pingTimer);
+    if (_presence.ws) {
+      try { _presence.ws.close(1000, "pagehide"); } catch (_) {}
+    }
+  });
 }
 
 /* ---------- Date & Plain-Language Helpers ---------- */
@@ -374,6 +559,7 @@ async function init(cacheBust = false) {
     state.lastRenderedDay = localIsoDate(0);
 
     renderAll();
+    initPresence();
     if (state.currentTab === "predictor" && !$("#pred-home").options.length) {
       await loadPredictorTeams($("#pred-league").value || state.predLeague || "E0");
     }
@@ -641,6 +827,7 @@ async function switchTab(tab) {
   state.currentTab = tab;
   updateUrlHash();
   saveUiState();
+  notifyPresenceTab(tab);
   $$(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".m-nav-btn[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
